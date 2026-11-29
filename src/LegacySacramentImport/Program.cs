@@ -12,6 +12,12 @@ internal static partial class Program
     private const string FirstCommunion = "first_communion";
     private const string Marriage = "marriage";
 
+    // Custom exception for business logic issues that should warn and skip, not cause rollback
+    private sealed class AmbiguousRecordException : Exception
+    {
+        public AmbiguousRecordException(string message) : base(message) { }
+    }
+
 
     // Column aliases are scoped to a single sacrament type. The legacy sheets repeat columns for
     // other sacraments (the Baptisms sheet carries ConfDate/ConfChurch, the First Communions sheet
@@ -238,6 +244,17 @@ internal static partial class Program
                             ? row.Map.Type == Marriage ? "matched or created using name and baptism date where available" : "matched or created by name and birth date"
                             : "keyed on legacy PersonId"));
 
+                }
+                catch (AmbiguousRecordException exception)
+                {
+                    // Ambiguous records are skipped with warnings but don't cause rollback
+                    // Log as warning with skipped-ambiguous action
+                    var message = exception.Message;
+                    if (row.Map.Type == Marriage && !message.StartsWith(WeddingSubject(row) + ":", StringComparison.Ordinal))
+                        message = $"{WeddingSubject(row)}: {message}";
+
+                    Report.Add(Csv(row.Sheet, row.Number.ToString(CultureInfo.InvariantCulture), row.Map.Type, "warning",
+                        "skipped-ambiguous", Value(row, IdColumns) ?? string.Empty, string.Empty, message));
                 }
                 catch (Exception exception)
                 {
@@ -716,7 +733,7 @@ internal static partial class Program
                 var candidate = people[candidateId];
                 return $"{candidate.Id} (birth {candidate.Birth:yyyy-MM-dd}, baptism {candidate.Baptism:yyyy-MM-dd}, legacy id {candidate.ChurchId ?? "none"})";
             }));
-            throw new InvalidDataException($"{WeddingSubject(row)}: no PersonId and {candidates.Count} existing people share this {criterion}; candidates: {candidateDetails}");
+            throw new AmbiguousRecordException($"{WeddingSubject(row)}: no PersonId and {candidates.Count} existing people share this {criterion}; candidates: {candidateDetails}");
 
         }
 
@@ -1085,8 +1102,8 @@ internal static partial class Program
         command.Transaction = transaction;
         command.CommandText =
             "INSERT INTO Sacraments(RecordId,PersonRecordId,SacramentType,SacramentDate,Name,Place,Minister," +
-            "FatherName,MotherName,SponsorOne,SponsorTwo,Volume,Page,Item,Details,CanonicalNotations,SacramentDatePrecision,UpdatedUtc) " +
-            "VALUES($id,$person,$type,$date,$name,$place,$minister,$father,$mother,$sponsor1,$sponsor2,$volume,$page,$item,$details,$notations,$precision,$updated)";
+            "FatherName,MotherName,SponsorOne,SponsorTwo,ProxyOne,ProxyTwo,Volume,Page,Item,Details,CanonicalNotations,SacramentDatePrecision,UpdatedUtc) " +
+            "VALUES($id,$person,$type,$date,$name,$place,$minister,$father,$mother,$sponsor1,$sponsor2,$proxy1,$proxy2,$volume,$page,$item,$details,$notations,$precision,$updated)";
         Bind(command, "$id", recordId.ToString());
         Bind(command, "$person", personId.ToString());
         Bind(command, "$type", map.Type);
@@ -1098,6 +1115,8 @@ internal static partial class Program
         Bind(command, "$mother", Value(row, map.Mother));
         Bind(command, "$sponsor1", Value(row, map.SponsorOne));
         Bind(command, "$sponsor2", Value(row, map.SponsorTwo));
+        Bind(command, "$proxy1", null);
+        Bind(command, "$proxy2", null);
         Bind(command, "$volume", Value(row, map.Volume));
         Bind(command, "$page", Value(row, map.Page));
         Bind(command, "$item", Value(row, map.Item));
@@ -1253,6 +1272,19 @@ internal static partial class Program
                 alter.CommandText = "ALTER TABLE Sacraments ADD COLUMN SacramentDatePrecision TEXT";
                 alter.ExecuteNonQuery();
             }
+        }
+
+        // Add proxy sponsor columns to Sacraments (for Flocknote parsing)
+        var sacramentColumns = new[] { "ProxyOne", "ProxyTwo" };
+        foreach (var column in sacramentColumns)
+        {
+            using var check = connection.CreateCommand();
+            check.CommandText = "SELECT COUNT(*) FROM pragma_table_info('Sacraments') WHERE name=$column";
+            Bind(check, "$column", column);
+            if (Convert.ToInt64(check.ExecuteScalar(), CultureInfo.InvariantCulture) > 0) continue;
+            using var alter = connection.CreateCommand();
+            alter.CommandText = $"ALTER TABLE Sacraments ADD COLUMN {column} TEXT";
+            alter.ExecuteNonQuery();
         }
     }
 

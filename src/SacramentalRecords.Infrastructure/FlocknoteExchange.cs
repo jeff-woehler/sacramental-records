@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.RegularExpressions;
 using ClosedXML.Excel;
 using DocumentFormat.OpenXml;
@@ -599,13 +600,33 @@ public sealed class FlocknoteExchange
             FlocknoteField.Place => entry?.Place ?? (personBaptism ? person.BaptismChurch : null),
             FlocknoteField.Name => entry?.Name,
             FlocknoteField.Minister => entry?.Minister,
-            FlocknoteField.Sponsors => string.Join("|", new[] { entry?.SponsorOne, entry?.SponsorTwo }.Where(s => !string.IsNullOrWhiteSpace(s))),
+            FlocknoteField.Sponsors => GetSponsorText(entry),
             FlocknoteField.Volume => entry?.Volume,
             FlocknoteField.Page => entry?.Page,
             FlocknoteField.Item => entry?.Item,
             FlocknoteField.Notes => entry?.Details,
             _ => null
         });
+    }
+
+    /// <summary>Gets the sponsor text for display/comparison. If SponsorOne contains pipe-delimited data (from old unparsed imports),
+    /// it's returned as-is for comparison so the system can detect it needs parsing.</summary>
+    private static string? GetSponsorText(SacramentRecord? entry)
+    {
+        if (entry is null) return null;
+        
+        var sponsors = new[] { entry.SponsorOne, entry.SponsorTwo, entry.ProxyOne, entry.ProxyTwo }
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .ToList();
+        
+        if (sponsors.Count == 0) return null;
+        
+        // If there's only one sponsor and it contains pipes, it's unparsed data - return as-is
+        // so the comparison logic can detect it needs parsing
+        if (sponsors.Count == 1 && sponsors[0]!.Contains('|'))
+            return sponsors[0];
+        
+        return string.Join("|", sponsors);
     }
 
     private static string? FlocknoteText(FlocknoteField field, string? raw) => raw is null ? null : field switch
@@ -641,8 +662,8 @@ public sealed class FlocknoteExchange
             case FlocknoteField.Item: return record with { Item = value };
             case FlocknoteField.Notes: return record with { Details = value };
             case FlocknoteField.Sponsors:
-                var names = (value ?? string.Empty).Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                return record with { SponsorOne = names.ElementAtOrDefault(0), SponsorTwo = names.Length > 1 ? string.Join(", ", names.Skip(1)) : null };
+                var (s1, s2, p1, p2) = ParseSponsorString(value);
+                return record with { SponsorOne = s1, SponsorTwo = s2, ProxyOne = p1, ProxyTwo = p2 };
             default: return record;
         }
     }
@@ -733,5 +754,104 @@ public sealed class FlocknoteExchange
         var b = Tokens(right);
         if (a.Count == 0 || b.Count == 0) return a.Count == b.Count;
         return a.Count <= b.Count ? a.IsSubsetOf(b) : b.IsSubsetOf(a);
+    }
+
+    /// <summary>
+    /// Parses pipe-delimited sponsors/godparents/witnesses into Sponsor1, Sponsor2, Proxy1, Proxy2.
+    /// Format analysis: typically 1-2 values are sponsors, 3+ include proxies or witnesses.
+    /// - 1 value: single sponsor
+    /// - 2 values: Sponsor1|Sponsor2 (godmother/godfather or primary/secondary sponsor)
+    /// - 3 values: Sponsor1|Sponsor2|Proxy1 (two sponsors and a proxy or witness)
+    /// - 4 values: Sponsor1|Sponsor2|Proxy1|Proxy2 OR Sponsor1|Sponsor2 (if 3-4 repeat 1-2)
+    /// All-uppercase names are converted to Proper Case for storage.
+    /// </summary>
+    private static (string? Sponsor1, string? Sponsor2, string? Proxy1, string? Proxy2) ParseSponsorString(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return (null, null, null, null);
+
+        var parts = raw.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(NormalizeNameForStorage)
+            .ToList();
+
+        if (parts.Count == 0)
+            return (null, null, null, null);
+
+        // For 4 parts: check if positions 3 and 4 are duplicates of 1 and 2
+        // If so, treat as 2 sponsors; otherwise all 4 are distinct
+        if (parts.Count == 4 && 
+            NormalizeNameForComparison(parts[0]) == NormalizeNameForComparison(parts[2]) && 
+            NormalizeNameForComparison(parts[1]) == NormalizeNameForComparison(parts[3]))
+        {
+            // Duplicates: return first 2 as sponsors only
+            return (parts[0], parts[1], null, null);
+        }
+
+        return parts.Count switch
+        {
+            1 => (parts[0], null, null, null),
+            2 => (parts[0], parts[1], null, null),
+            3 => (parts[0], parts[1], parts[2], null),
+            4 => (parts[0], parts[1], parts[2], parts[3]),
+            _ => (parts[0], parts.Count > 1 ? parts[1] : null, parts.Count > 2 ? parts[2] : null, parts.Count > 3 ? parts[3] : null)
+        };
+    }
+
+    /// <summary>Normalizes a name for case-insensitive comparison by removing non-alphanumeric characters and uppercasing.</summary>
+    private static string NormalizeNameForComparison(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return "";
+        return new(name.Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
+    }
+
+    /// <summary>Normalizes name for storage: converts all-uppercase names to Proper Case, leaves mixed-case names unchanged.</summary>
+    private static string? NormalizeNameForStorage(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return null;
+
+        var trimmed = name.Trim();
+        if (trimmed.Length == 0)
+            return null;
+
+        // Check if the name is all uppercase (excluding non-letters)
+        var lettersOnly = Regex.Replace(trimmed, @"[^A-Za-z]", "");
+        if (lettersOnly.Length > 0 && lettersOnly == lettersOnly.ToUpperInvariant())
+        {
+            // All uppercase: convert to Proper Case
+            return ToCamelCase(trimmed);
+        }
+
+        // Mixed case or not purely alphabetic: return as-is
+        return trimmed;
+    }
+
+    /// <summary>Converts a string to Proper Case (Title Case), preserving non-letter characters.</summary>
+    private static string ToCamelCase(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return text;
+
+        var result = new StringBuilder();
+        bool capitalizeNext = true;
+
+        foreach (char c in text)
+        {
+            if (char.IsLetter(c))
+            {
+                result.Append(capitalizeNext ? char.ToUpper(c) : char.ToLower(c));
+                capitalizeNext = false;
+            }
+            else
+            {
+                result.Append(c);
+                // Capitalize after spaces, hyphens, apostrophes, etc.
+                if (c == ' ' || c == '-' || c == '\'' || c == '.')
+                    capitalizeNext = true;
+            }
+        }
+
+        return result.ToString();
     }
 }

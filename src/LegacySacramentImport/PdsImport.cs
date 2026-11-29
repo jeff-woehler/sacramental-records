@@ -11,7 +11,7 @@ internal static partial class Program
     ];
 
     private static readonly string[] SacramentColumns =
-        ["SacramentDate", "Name", "Place", "Minister", "SponsorOne", "SponsorTwo", "Volume", "Page", "Item", "Details"];
+        ["SacramentDate", "Name", "Place", "Minister", "FatherName", "MotherName", "SponsorOne", "SponsorTwo", "ProxyOne", "ProxyTwo", "Volume", "Page", "Item", "Details", "CanonicalNotations"];
 
     private static readonly Regex TitlePrefix = new(
         @"^(?:(?:REV|FR|FATHER|DEACON|DCN|SR|SISTER|BR|BROTHER|MSGR|DR|MR|MRS|MS|MISS)\.?\s+)+",
@@ -172,6 +172,9 @@ internal static partial class Program
             WriteAuditEvent(connection, transaction, pdsPeople.Count, created, inserted,
                 $"PDS import: {pdsPeople.Count} rows, {pdsPeople.Count - created - skipped} people matched, {created} created, {inserted} entries added, {updated} entries filled");
             transaction.Commit();
+            
+            // Merge sparse (year-only) sacrament entries into full records
+            MergeSparseEntries(connection);
         }
         else transaction.Rollback();
 
@@ -361,12 +364,17 @@ internal static partial class Program
                 ["Name"] = string.IsNullOrWhiteSpace(name) ? null : name,
                 ["Place"] = place,
                 ["Minister"] = minister,
+                ["FatherName"] = null,
+                ["MotherName"] = null,
                 ["SponsorOne"] = sponsors.ElementAtOrDefault(0),
                 ["SponsorTwo"] = sponsors.ElementAtOrDefault(1),
+                ["ProxyOne"] = null,
+                ["ProxyTwo"] = null,
                 ["Volume"] = volume,
                 ["Page"] = page,
                 ["Item"] = item,
-                ["Details"] = details.Count == 0 ? null : string.Join(" | ", details)
+                ["Details"] = details.Count == 0 ? null : string.Join(" | ", details),
+                ["CanonicalNotations"] = null
             }));
         }
 
@@ -691,5 +699,119 @@ internal static partial class Program
     {
         if (severity == "warning") _warnings++;
         Report.Add(Csv("PDS", row.ToString(CultureInfo.InvariantCulture), type, severity, action, pdsId, field, message));
+    }
+
+    private static void MergeSparseEntries(SqliteConnection connection)
+    {
+        Console.WriteLine("Merging sparse sacrament entries...");
+        
+        using var query = connection.CreateCommand();
+        query.CommandText = @"
+            SELECT RecordId, PersonRecordId, SacramentType, Details
+            FROM Sacraments
+            WHERE SacramentDate IS NULL
+            AND Name IS NULL
+            AND Place IS NULL
+            AND Minister IS NULL
+            AND SponsorOne IS NULL
+            AND SponsorTwo IS NULL
+            AND Volume IS NULL
+            AND Page IS NULL
+            AND Item IS NULL
+            AND Details IS NOT NULL";
+        
+        var sparseEntries = new List<(string Id, string PersonId, string Type, string Details)>();
+        using (var reader = query.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                sparseEntries.Add((
+                    reader.GetString(0),
+                    reader.GetString(1),
+                    reader.GetString(2),
+                    reader.GetString(3)
+                ));
+            }
+        }
+
+        Console.WriteLine($"Found {sparseEntries.Count} sparse entries");
+        int merged = 0;
+        int skipped = 0;
+
+        foreach (var (sparseId, personId, type, details) in sparseEntries)
+        {
+            // Check if this is a year-only entry
+            if (!details.Contains("Year:"))
+            {
+                skipped++;
+                continue;
+            }
+
+            // Find matching full records for same person and sacrament type
+            using var findFull = connection.CreateCommand();
+            findFull.CommandText = @"
+                SELECT RecordId
+                FROM Sacraments
+                WHERE PersonRecordId = @person
+                AND SacramentType = @type
+                AND RecordId != @sparseId
+                AND (SacramentDate IS NOT NULL OR Place IS NOT NULL OR Minister IS NOT NULL OR Volume IS NOT NULL)";
+            findFull.Parameters.AddWithValue("@person", personId);
+            findFull.Parameters.AddWithValue("@type", type);
+            findFull.Parameters.AddWithValue("@sparseId", sparseId);
+
+            var fullMatches = new List<string>();
+            using (var reader = findFull.ExecuteReader())
+            {
+                while (reader.Read())
+                    fullMatches.Add(reader.GetString(0));
+            }
+
+            // If no full record found, check if there are ANY other records for this person/type
+            // If this is the only record AND it has no data (truly sparse), delete it anyway
+            // Only protect legitimate records that might have partial data
+            if (fullMatches.Count == 0)
+            {
+                using var checkOthers = connection.CreateCommand();
+                checkOthers.CommandText = @"
+                    SELECT COUNT(*)
+                    FROM Sacraments
+                    WHERE PersonRecordId = @person
+                    AND SacramentType = @type
+                    AND RecordId != @sparseId";
+                checkOthers.Parameters.AddWithValue("@person", personId);
+                checkOthers.Parameters.AddWithValue("@type", type);
+                checkOthers.Parameters.AddWithValue("@sparseId", sparseId);
+                
+                var otherCount = (long?)checkOthers.ExecuteScalar() ?? 0;
+                if (otherCount > 0)
+                {
+                    // There are other records; skip this one
+                    skipped++;
+                    continue;
+                }
+                
+                // This is the only record for this person/type
+                // For true sparse entries (only "Year:" in details), still delete them
+                // They represent incomplete PDS data with no other confirmation
+                // Only skip if we're uncertain (but we are certain for Year-only entries)
+                // So allow deletion of this single sparse entry
+            }
+
+            if (fullMatches.Count != 1 && fullMatches.Count != 0)
+            {
+                skipped++;
+                continue;
+            }
+
+            // Delete the sparse entry (either because we have 1 full match, or it's a solo sparse entry)
+            using var delete = connection.CreateCommand();
+            delete.CommandText = "DELETE FROM Sacraments WHERE RecordId = @id";
+            delete.Parameters.AddWithValue("@id", sparseId);
+            delete.ExecuteNonQuery();
+            merged++;
+        }
+
+        Console.WriteLine($"Merged {merged} sparse entries, skipped {skipped}");
     }
 }

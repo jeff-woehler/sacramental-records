@@ -224,4 +224,3 @@ Potential improvements for future versions:
 4. Audit log for merge operations (who merged, when, which records)
 5. Undo capability for recent merges
 6. Bulk merge for multiple record pairs
-

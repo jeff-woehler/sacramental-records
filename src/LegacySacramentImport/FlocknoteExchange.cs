@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using ClosedXML.Excel;
 using Microsoft.Data.Sqlite;
 
@@ -120,8 +121,8 @@ internal static partial class Program
                 command.Transaction = transaction;
                 command.CommandText = """
                     INSERT INTO Sacraments(RecordId,PersonRecordId,SacramentType,SacramentDate,Name,Place,Minister,
-                        FatherName,MotherName,SponsorOne,SponsorTwo,Volume,Page,Item,Details,SacramentDatePrecision,UpdatedUtc)
-                    VALUES($id,$person,$type,$date,$name,$place,$minister,$father,$mother,$s1,$s2,$vol,$page,$item,$details,$precision,$when)
+                        FatherName,MotherName,SponsorOne,SponsorTwo,ProxyOne,ProxyTwo,Volume,Page,Item,Details,SacramentDatePrecision,UpdatedUtc)
+                    VALUES($id,$person,$type,$date,$name,$place,$minister,$father,$mother,$s1,$s2,$p1,$p2,$vol,$page,$item,$details,$precision,$when)
                     """;
                 
                 Bind(command, "$id", sac_id);
@@ -135,6 +136,8 @@ internal static partial class Program
                 Bind(command, "$mother", sac.Fields.GetValueOrDefault("MotherName"));
                 Bind(command, "$s1", sac.Fields.GetValueOrDefault("SponsorOne"));
                 Bind(command, "$s2", sac.Fields.GetValueOrDefault("SponsorTwo"));
+                Bind(command, "$p1", sac.Fields.GetValueOrDefault("ProxyOne"));
+                Bind(command, "$p2", sac.Fields.GetValueOrDefault("ProxyTwo"));
                 Bind(command, "$vol", sac.Fields.GetValueOrDefault("Volume"));
                 Bind(command, "$page", sac.Fields.GetValueOrDefault("Page"));
                 Bind(command, "$item", sac.Fields.GetValueOrDefault("Item"));
@@ -231,12 +234,17 @@ internal static partial class Program
             // Extract baptism sacrament if date exists
             if (GetCellText(row, headers, "Baptism Date") is { Length: > 0 } baptismDate)
             {
+                var godparents = GetCellText(row, headers, "Godparents");
+                var (s1, s2, p1, p2) = ParseGodparents(godparents);
                 var sac = new FlocknoteSacrament(rowNum, flocknoteId, name, Baptism, new Dictionary<string, string?>
                 {
                     { "SacramentDate", baptismDate },
                     { "Place", GetCellText(row, headers, "Baptism Location") },
                     { "Minister", GetCellText(row, headers, "Baptism Celebrant") },
-                    { "SponsorOne", GetCellText(row, headers, "Godparents") },
+                    { "SponsorOne", s1 },
+                    { "SponsorTwo", s2 },
+                    { "ProxyOne", p1 },
+                    { "ProxyTwo", p2 },
                     { "Volume", GetCellText(row, headers, "Baptism Record Book") },
                     { "Page", GetCellText(row, headers, "Baptism Record Book Page") },
                     { "Item", GetCellText(row, headers, "Baptism Record Book Entry") },
@@ -264,13 +272,18 @@ internal static partial class Program
             // Extract confirmation if date exists
             if (GetCellText(row, headers, "Confirmation Date") is { Length: > 0 } confDate)
             {
+                var sponsor = GetCellText(row, headers, "Confirmation Sponsor");
+                var (s1, s2, p1, p2) = ParseGodparents(sponsor);
                 var sac = new FlocknoteSacrament(rowNum, flocknoteId, name, Confirmation, new Dictionary<string, string?>
                 {
                     { "SacramentDate", confDate },
                     { "Name", GetCellText(row, headers, "Confirmation Name") },
                     { "Place", GetCellText(row, headers, "Confirmation Location") },
                     { "Minister", GetCellText(row, headers, "Confirmation Celebrant") },
-                    { "SponsorOne", GetCellText(row, headers, "Confirmation Sponsor") },
+                    { "SponsorOne", s1 },
+                    { "SponsorTwo", s2 },
+                    { "ProxyOne", p1 },
+                    { "ProxyTwo", p2 },
                     { "Volume", GetCellText(row, headers, "Confirmation Record Book") },
                     { "Page", GetCellText(row, headers, "Confirmation Record Book Page") },
                     { "Item", GetCellText(row, headers, "Confirmation Record Book Entry") },
@@ -282,13 +295,18 @@ internal static partial class Program
             // Extract marriage if date exists
             if (GetCellText(row, headers, "Marriage Date") is { Length: > 0 } marDate)
             {
+                var witnesses = GetCellText(row, headers, "Marriage Witnesses");
+                var (s1, s2, p1, p2) = ParseGodparents(witnesses);
                 var sac = new FlocknoteSacrament(rowNum, flocknoteId, name, Marriage, new Dictionary<string, string?>
                 {
                     { "SacramentDate", marDate },
                     { "Name", GetCellText(row, headers, "Marriage Spouse") },
                     { "Place", GetCellText(row, headers, "Marriage Location") },
                     { "Minister", GetCellText(row, headers, "Marriage Celebrant") },
-                    { "SponsorOne", GetCellText(row, headers, "Marriage Witnesses") },
+                    { "SponsorOne", s1 },
+                    { "SponsorTwo", s2 },
+                    { "ProxyOne", p1 },
+                    { "ProxyTwo", p2 },
                     { "Volume", GetCellText(row, headers, "Marriage Record Book") },
                     { "Page", GetCellText(row, headers, "Marriage Record Book Page") },
                     { "Item", GetCellText(row, headers, "Marriage Record Book Entry") },
@@ -333,5 +351,100 @@ internal static partial class Program
         
         Report.Add(Csv("Flocknote Exchange", row < 0 ? string.Empty : row.ToString(CultureInfo.InvariantCulture), 
             "", severity, action, personId ?? string.Empty, field, message));
+    }
+
+    /// <summary>
+    /// Parses pipe-delimited godparents/sponsors/witnesses into Sponsor1, Sponsor2, Proxy1, Proxy2.
+    /// Format analysis: typically 1-2 values are sponsors, 3+ include proxies or witnesses.
+    /// - 1 value: single sponsor
+    /// - 2 values: Sponsor1|Sponsor2 (godmother/godfather or primary/secondary sponsor)
+    /// - 3 values: Sponsor1|Sponsor2|Proxy1 (two sponsors and a proxy or witness)
+    /// - 4 values: Sponsor1|Sponsor2|Proxy1|Proxy2 OR Sponsor1|Sponsor2 (repeated)
+    /// All-uppercase names are converted to Proper Case for storage.
+    /// </summary>
+    private static (string? Sponsor1, string? Sponsor2, string? Proxy1, string? Proxy2) ParseGodparents(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return (null, null, null, null);
+
+        var parts = raw.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(NormalizeNameForStorage)
+            .ToList();
+
+        if (parts.Count == 0)
+            return (null, null, null, null);
+
+        // For 4 parts: check if positions 3 and 4 are duplicates of 1 and 2
+        // If so, treat as 2 sponsors; otherwise all 4 are distinct
+        if (parts.Count == 4 && 
+            NormalizeNameForComparison(parts[0]) == NormalizeNameForComparison(parts[2]) && 
+            NormalizeNameForComparison(parts[1]) == NormalizeNameForComparison(parts[3]))
+        {
+            // Duplicates: return first 2 as sponsors only
+            return (parts[0], parts[1], null, null);
+        }
+
+        return parts.Count switch
+        {
+            1 => (parts[0], null, null, null),
+            2 => (parts[0], parts[1], null, null),
+            3 => (parts[0], parts[1], parts[2], null),
+            4 => (parts[0], parts[1], parts[2], parts[3]),
+            _ => (parts[0], parts.Count > 1 ? parts[1] : null, parts.Count > 2 ? parts[2] : null, parts.Count > 3 ? parts[3] : null)
+        };
+    }
+
+    /// <summary>Normalizes a name for case-insensitive comparison by removing non-alphanumeric characters and uppercasing.</summary>
+    private static string NormalizeNameForComparison(string? name) =>
+        System.Text.RegularExpressions.Regex.Replace(name ?? "", @"[^\w]", "").ToUpperInvariant();
+
+    /// <summary>Normalizes name for storage: converts all-uppercase names to Proper Case, leaves mixed-case names unchanged.</summary>
+    private static string? NormalizeNameForStorage(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return null;
+
+        var trimmed = name.Trim();
+        if (trimmed.Length == 0)
+            return null;
+
+        // Check if the name is all uppercase (excluding non-letters)
+        var lettersOnly = System.Text.RegularExpressions.Regex.Replace(trimmed, @"[^A-Za-z]", "");
+        if (lettersOnly.Length > 0 && lettersOnly == lettersOnly.ToUpperInvariant())
+        {
+            // All uppercase: convert to Proper Case
+            return ToCamelCase(trimmed);
+        }
+
+        // Mixed case or not purely alphabetic: return as-is
+        return trimmed;
+    }
+
+    /// <summary>Converts a string to Proper Case (Title Case), preserving non-letter characters.</summary>
+    private static string ToCamelCase(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return text;
+
+        var result = new System.Text.StringBuilder();
+        bool capitalizeNext = true;
+
+        foreach (char c in text)
+        {
+            if (char.IsLetter(c))
+            {
+                result.Append(capitalizeNext ? char.ToUpper(c) : char.ToLower(c));
+                capitalizeNext = false;
+            }
+            else
+            {
+                result.Append(c);
+                // Capitalize after spaces, hyphens, apostrophes, etc.
+                if (c == ' ' || c == '-' || c == '\'' || c == '.')
+                    capitalizeNext = true;
+            }
+        }
+
+        return result.ToString();
     }
 }
