@@ -86,6 +86,7 @@ internal static partial class Program
         // Process each Flocknote sacrament
         int mergedCount = 0;
         int skippedCount = 0;
+        int emptySkippedCount = 0;
 
         foreach (var sac in sacraments)
         {
@@ -110,6 +111,15 @@ internal static partial class Program
                 FlocknoteExchangeNote(sac.Row, "warning", "skipped-unmatched", sac.FlocknoteId, "Flocknote ID",
                     $"{sac.Display}: no registry person is linked to this Flocknote ID");
                 skippedCount++;
+                continue;
+            }
+
+            // Safety check: skip empty sacrament records
+            if (IsSacramentRecordEmpty(sac))
+            {
+                FlocknoteExchangeNote(sac.Row, "info", "skipped-empty-safety-check", sac.FlocknoteId ?? "", sac.SacramentType,
+                    $"{sac.Display}: safety check detected all fields are empty or contain only placeholder text; record skipped");
+                emptySkippedCount++;
                 continue;
             }
 
@@ -174,7 +184,8 @@ internal static partial class Program
             Flocknote Sacrament Exchange
             Rows processed: {sacraments.Count}
             Sacraments merged: {mergedCount}
-            Skipped: {skippedCount}
+            Skipped (no match/unmatched): {skippedCount}
+            Skipped (empty records): {emptySkippedCount}
             Warnings: {_warnings}
             Errors: {_errors}
             {(_errors == 0 ? (options.Commit ? "Import committed." : "Dry-run only; use --commit to write changes.") : "Import rolled back because errors were found.")}
@@ -250,7 +261,15 @@ internal static partial class Program
                     { "Item", GetCellText(row, headers, "Baptism Record Book Entry") },
                     { "Details", GetCellText(row, headers, "Baptism Notes") }
                 });
-                sacraments.Add(sac);
+                if (!IsSacramentRecordEmpty(sac))
+                {
+                    sacraments.Add(sac);
+                }
+                else
+                {
+                    FlocknoteExchangeNote(rowNum, "info", "skipped-empty-baptism", flocknoteId, Baptism,
+                        $"{sac.Display}: all fields are empty or contain only placeholder text; record skipped");
+                }
             }
 
             // Extract first communion if date exists
@@ -266,7 +285,15 @@ internal static partial class Program
                     { "Item", GetCellText(row, headers, "First Communion Record Book Entry") },
                     { "Details", GetCellText(row, headers, "First Communion Notes") }
                 });
-                sacraments.Add(sac);
+                if (!IsSacramentRecordEmpty(sac))
+                {
+                    sacraments.Add(sac);
+                }
+                else
+                {
+                    FlocknoteExchangeNote(rowNum, "info", "skipped-empty-first-communion", flocknoteId, FirstCommunion,
+                        $"{sac.Display}: all fields are empty or contain only placeholder text; record skipped");
+                }
             }
 
             // Extract confirmation if date exists
@@ -289,7 +316,15 @@ internal static partial class Program
                     { "Item", GetCellText(row, headers, "Confirmation Record Book Entry") },
                     { "Details", GetCellText(row, headers, "Confirmation Notes") }
                 });
-                sacraments.Add(sac);
+                if (!IsSacramentRecordEmpty(sac))
+                {
+                    sacraments.Add(sac);
+                }
+                else
+                {
+                    FlocknoteExchangeNote(rowNum, "info", "skipped-empty-confirmation", flocknoteId, Confirmation,
+                        $"{sac.Display}: all fields are empty or contain only placeholder text; record skipped");
+                }
             }
 
             // Extract marriage if date exists
@@ -312,7 +347,15 @@ internal static partial class Program
                     { "Item", GetCellText(row, headers, "Marriage Record Book Entry") },
                     { "Details", GetCellText(row, headers, "Marriage Notes") }
                 });
-                sacraments.Add(sac);
+                if (!IsSacramentRecordEmpty(sac))
+                {
+                    sacraments.Add(sac);
+                }
+                else
+                {
+                    FlocknoteExchangeNote(rowNum, "info", "skipped-empty-marriage", flocknoteId, Marriage,
+                        $"{sac.Display}: all fields are empty or contain only placeholder text; record skipped");
+                }
             }
 
             // Extract holy orders if date exists (for completeness)
@@ -328,7 +371,15 @@ internal static partial class Program
                     { "Item", GetCellText(row, headers, "Holy Orders Record Book Entry") },
                     { "Details", GetCellText(row, headers, "Holy Orders Notes") }
                 });
-                sacraments.Add(sac);
+                if (!IsSacramentRecordEmpty(sac))
+                {
+                    sacraments.Add(sac);
+                }
+                else
+                {
+                    FlocknoteExchangeNote(rowNum, "info", "skipped-empty-holy-orders", flocknoteId, "holy_orders",
+                        $"{sac.Display}: all fields are empty or contain only placeholder text; record skipped");
+                }
             }
 
             rowNum++;
@@ -397,6 +448,55 @@ internal static partial class Program
     /// <summary>Normalizes a name for case-insensitive comparison by removing non-alphanumeric characters and uppercasing.</summary>
     private static string NormalizeNameForComparison(string? name) =>
         System.Text.RegularExpressions.Regex.Replace(name ?? "", @"[^\w]", "").ToUpperInvariant();
+
+    /// <summary>
+    /// Checks if a string is empty, null, or contains only placeholder text like "NOT NOTED".
+    /// </summary>
+    private static bool IsEmptyOrPlaceholder(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return true;
+
+        var trimmed = value.Trim();
+        if (trimmed.Length == 0)
+            return true;
+
+        // Check for common placeholder values
+        var placeholders = new[] { "NOT NOTED", "not noted", "NOTHING NOTED", "nothing noted", "N/A", "n/a", "TBD", "tbd", "Unknown", "unknown" };
+        return placeholders.Any(p => trimmed.Equals(p, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Determines if a sacrament record has meaningful content.
+    /// A record is considered empty if ALL of the following are empty/null/placeholder:
+    /// - SacramentDate, Place, Minister, Volume, Page, Item, Details
+    /// - Sacrament-specific fields (Name for Marriage/Confirmation, Sponsors/Proxies)
+    /// 
+    /// A record is preserved if it has at least ONE meaningful field.
+    /// </summary>
+    private static bool IsSacramentRecordEmpty(FlocknoteSacrament sac)
+    {
+        // Check core fields
+        if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("SacramentDate"))) return false;
+        if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("Place"))) return false;
+        if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("Minister"))) return false;
+        if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("Volume"))) return false;
+        if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("Page"))) return false;
+        if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("Item"))) return false;
+        if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("Details"))) return false;
+
+        // Check sacrament-specific fields
+        if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("Name"))) return false;
+        if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("SponsorOne"))) return false;
+        if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("SponsorTwo"))) return false;
+        if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("ProxyOne"))) return false;
+        if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("ProxyTwo"))) return false;
+        if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("FatherName"))) return false;
+        if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("MotherName"))) return false;
+
+        // All fields are empty or placeholder
+        return true;
+    }
 
     /// <summary>Normalizes name for storage: converts all-uppercase names to Proper Case, leaves mixed-case names unchanged.</summary>
     private static string? NormalizeNameForStorage(string? name)

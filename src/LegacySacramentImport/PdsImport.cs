@@ -623,9 +623,16 @@ internal static partial class Program
 
         if (candidates.Count == 0)
         {
+            if (IsSacramentRecordEmpty(sacrament))
+            {
+                PdsNote(x.Row, sacrament.Type, "warning", "skipped-empty-entry", x.PdsId, sacrament.Type,
+                    "PDS marks this sacrament as performed but all fields contain only placeholder text; empty entry skipped");
+                return "skipped";
+            }
+
             if (SacramentColumns.Where(c => c != "Details").All(c => sacrament.Fields[c] is null))
                 PdsNote(x.Row, sacrament.Type, "warning", "sparse-entry", x.PdsId, sacrament.Type,
-                    "PDS marks this sacrament as performed but records no date, place, minister, or register reference; an empty entry was added");
+                    "PDS marks this sacrament as performed but records no date, place, minister, or register reference; a sparse entry was added");
             var record = new DbSacrament { Id = DeterministicId($"pds|{x.PdsId}|{sacrament.Type}"), PersonId = person.Id, Type = sacrament.Type, DatePrecision = sacrament.DatePrecision };
             foreach (var column in SacramentColumns) record.Fields[column] = sacrament.Fields[column];
             using var insert = connection.CreateCommand();
