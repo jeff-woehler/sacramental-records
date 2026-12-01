@@ -123,43 +123,27 @@ internal static partial class Program
                 continue;
             }
 
-            // Insert or update sacrament
+            // Try to merge with existing sacrament or insert new one
             try
             {
-                var sac_id = Guid.NewGuid().ToString();
-                using var command = connection.CreateCommand();
-                command.Transaction = transaction;
-                command.CommandText = """
-                    INSERT INTO Sacraments(RecordId,PersonRecordId,SacramentType,SacramentDate,Name,Place,Minister,
-                        FatherName,MotherName,SponsorOne,SponsorTwo,ProxyOne,ProxyTwo,Volume,Page,Item,Details,SacramentDatePrecision,UpdatedUtc)
-                    VALUES($id,$person,$type,$date,$name,$place,$minister,$father,$mother,$s1,$s2,$p1,$p2,$vol,$page,$item,$details,$precision,$when)
-                    """;
-                
-                Bind(command, "$id", sac_id);
-                Bind(command, "$person", person.Id.ToString());
-                Bind(command, "$type", sac.SacramentType);
-                Bind(command, "$date", sac.Fields.GetValueOrDefault("SacramentDate"));
-                Bind(command, "$name", sac.Fields.GetValueOrDefault("Name"));
-                Bind(command, "$place", sac.Fields.GetValueOrDefault("Place"));
-                Bind(command, "$minister", sac.Fields.GetValueOrDefault("Minister"));
-                Bind(command, "$father", sac.Fields.GetValueOrDefault("FatherName"));
-                Bind(command, "$mother", sac.Fields.GetValueOrDefault("MotherName"));
-                Bind(command, "$s1", sac.Fields.GetValueOrDefault("SponsorOne"));
-                Bind(command, "$s2", sac.Fields.GetValueOrDefault("SponsorTwo"));
-                Bind(command, "$p1", sac.Fields.GetValueOrDefault("ProxyOne"));
-                Bind(command, "$p2", sac.Fields.GetValueOrDefault("ProxyTwo"));
-                Bind(command, "$vol", sac.Fields.GetValueOrDefault("Volume"));
-                Bind(command, "$page", sac.Fields.GetValueOrDefault("Page"));
-                Bind(command, "$item", sac.Fields.GetValueOrDefault("Item"));
-                Bind(command, "$details", sac.Fields.GetValueOrDefault("Details"));
-                Bind(command, "$precision", "day");  // Flocknote assumed to have full precision
-                Bind(command, "$when", DateTimeOffset.UtcNow.ToString("O"));
-                
-                command.ExecuteNonQuery();
+                var outcome = OverlaySacrament(connection, transaction, person, sac);
+                if (outcome == "inserted")
+                {
+                    FlocknoteExchangeNote(sac.Row, "info", matchReason, sac.FlocknoteId, sac.SacramentType,
+                        $"{sac.Display} -> {person.Describe}");
+                }
+                else if (outcome == "merged")
+                {
+                    FlocknoteExchangeNote(sac.Row, "info", "merged-blanks", sac.FlocknoteId, sac.SacramentType,
+                        $"{sac.Display}: existing record enhanced with Flocknote data");
+                }
+                else if (outcome == "skipped-duplicate")
+                {
+                    FlocknoteExchangeNote(sac.Row, "info", "skipped-duplicate", sac.FlocknoteId ?? "", sac.SacramentType,
+                        $"{sac.Display}: duplicate {sac.SacramentType} record with same date and place already exists; unchanged");
+                    skippedCount++;
+                }
                 mergedCount++;
-                
-                FlocknoteExchangeNote(sac.Row, "info", matchReason, sac.FlocknoteId, sac.SacramentType,
-                    $"{sac.Display} -> {person.Describe}");
             }
             catch (Exception ex)
             {
@@ -518,6 +502,134 @@ internal static partial class Program
 
         // Mixed case or not purely alphabetic: return as-is
         return trimmed;
+    }
+
+    /// <summary>Attempts to merge Flocknote sacrament data into an existing record or create a new record.</summary>
+    private static string OverlaySacrament(SqliteConnection connection, SqliteTransaction transaction, ExchangePerson person, FlocknoteSacrament sac)
+    {
+        var sacDate = sac.Fields.GetValueOrDefault("SacramentDate");
+        var sacPlace = Canonical(sac.Fields.GetValueOrDefault("Place"));
+
+        // Find existing sacrament of the same type
+        using var findCmd = connection.CreateCommand();
+        findCmd.Transaction = transaction;
+        findCmd.CommandText = @"
+            SELECT RecordId FROM Sacraments
+            WHERE PersonRecordId = @person
+            AND SacramentType = @type
+            AND SacramentDate = @date
+            AND (Place IS NULL OR LOWER(Place) = LOWER(@place))
+            LIMIT 1";
+        findCmd.Parameters.AddWithValue("@person", person.Id.ToString());
+        findCmd.Parameters.AddWithValue("@type", sac.SacramentType);
+        findCmd.Parameters.AddWithValue("@date", sacDate ?? "");
+        findCmd.Parameters.AddWithValue("@place", sacPlace ?? "");
+
+        var existingId = findCmd.ExecuteScalar() as string;
+
+        // If a duplicate exists with the same date and place, try to merge
+        if (existingId is not null)
+        {
+            return MergeIntoExistingSacrament(connection, transaction, existingId, sac);
+        }
+
+        // No duplicate found, insert new record
+        var sac_id = Guid.NewGuid().ToString();
+        using var insertCmd = connection.CreateCommand();
+        insertCmd.Transaction = transaction;
+        insertCmd.CommandText = """
+            INSERT INTO Sacraments(RecordId,PersonRecordId,SacramentType,SacramentDate,Name,Place,Minister,
+                FatherName,MotherName,SponsorOne,SponsorTwo,ProxyOne,ProxyTwo,Volume,Page,Item,Details,SacramentDatePrecision,UpdatedUtc)
+            VALUES($id,$person,$type,$date,$name,$place,$minister,$father,$mother,$s1,$s2,$p1,$p2,$vol,$page,$item,$details,$precision,$when)
+            """;
+        
+        Bind(insertCmd, "$id", sac_id);
+        Bind(insertCmd, "$person", person.Id.ToString());
+        Bind(insertCmd, "$type", sac.SacramentType);
+        Bind(insertCmd, "$date", sac.Fields.GetValueOrDefault("SacramentDate"));
+        Bind(insertCmd, "$name", sac.Fields.GetValueOrDefault("Name"));
+        Bind(insertCmd, "$place", sacPlace);
+        Bind(insertCmd, "$minister", sac.Fields.GetValueOrDefault("Minister"));
+        Bind(insertCmd, "$father", sac.Fields.GetValueOrDefault("FatherName"));
+        Bind(insertCmd, "$mother", sac.Fields.GetValueOrDefault("MotherName"));
+        Bind(insertCmd, "$s1", sac.Fields.GetValueOrDefault("SponsorOne"));
+        Bind(insertCmd, "$s2", sac.Fields.GetValueOrDefault("SponsorTwo"));
+        Bind(insertCmd, "$p1", sac.Fields.GetValueOrDefault("ProxyOne"));
+        Bind(insertCmd, "$p2", sac.Fields.GetValueOrDefault("ProxyTwo"));
+        Bind(insertCmd, "$vol", sac.Fields.GetValueOrDefault("Volume"));
+        Bind(insertCmd, "$page", sac.Fields.GetValueOrDefault("Page"));
+        Bind(insertCmd, "$item", sac.Fields.GetValueOrDefault("Item"));
+        Bind(insertCmd, "$details", sac.Fields.GetValueOrDefault("Details"));
+        Bind(insertCmd, "$precision", "day");  // Flocknote assumed to have full precision
+        Bind(insertCmd, "$when", DateTimeOffset.UtcNow.ToString("O"));
+        
+        insertCmd.ExecuteNonQuery();
+        return "inserted";
+    }
+
+    /// <summary>Merges Flocknote data into an existing sacrament record by filling blank fields.</summary>
+    private static string MergeIntoExistingSacrament(SqliteConnection connection, SqliteTransaction transaction, string existingId, FlocknoteSacrament sac)
+    {
+        // Fetch the existing record
+        using var selectCmd = connection.CreateCommand();
+        selectCmd.Transaction = transaction;
+        selectCmd.CommandText = @"
+            SELECT SacramentDate, Name, Place, Minister, FatherName, MotherName, SponsorOne, SponsorTwo, ProxyOne, ProxyTwo, Volume, Page, Item, Details
+            FROM Sacraments WHERE RecordId = @id";
+        selectCmd.Parameters.AddWithValue("@id", existingId);
+
+        var reader = selectCmd.ExecuteReader();
+        if (!reader.Read()) return "skipped-duplicate";
+
+        var existing = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["SacramentDate"] = reader.IsDBNull(0) ? null : reader.GetString(0),
+            ["Name"] = reader.IsDBNull(1) ? null : reader.GetString(1),
+            ["Place"] = reader.IsDBNull(2) ? null : reader.GetString(2),
+            ["Minister"] = reader.IsDBNull(3) ? null : reader.GetString(3),
+            ["FatherName"] = reader.IsDBNull(4) ? null : reader.GetString(4),
+            ["MotherName"] = reader.IsDBNull(5) ? null : reader.GetString(5),
+            ["SponsorOne"] = reader.IsDBNull(6) ? null : reader.GetString(6),
+            ["SponsorTwo"] = reader.IsDBNull(7) ? null : reader.GetString(7),
+            ["ProxyOne"] = reader.IsDBNull(8) ? null : reader.GetString(8),
+            ["ProxyTwo"] = reader.IsDBNull(9) ? null : reader.GetString(9),
+            ["Volume"] = reader.IsDBNull(10) ? null : reader.GetString(10),
+            ["Page"] = reader.IsDBNull(11) ? null : reader.GetString(11),
+            ["Item"] = reader.IsDBNull(12) ? null : reader.GetString(12),
+            ["Details"] = reader.IsDBNull(13) ? null : reader.GetString(13)
+        };
+        reader.Close();
+
+        // Determine which fields can be filled from Flocknote
+        var fills = new List<string>();
+        foreach (var field in existing.Keys)
+        {
+            var incomingValue = sac.Fields.GetValueOrDefault(field);
+            if (incomingValue is not null && existing[field] is null)
+            {
+                fills.Add(field);
+            }
+        }
+
+        if (fills.Count == 0) return "skipped-duplicate";
+
+        // Update the sacrament with filled fields
+        var updateClauses = new List<string>(fills.Select(f => $"{f}=${f}"));
+        updateClauses.Add("UpdatedUtc=$updated");
+        
+        using var updateCmd = connection.CreateCommand();
+        updateCmd.Transaction = transaction;
+        updateCmd.CommandText = $"UPDATE Sacraments SET {string.Join(",", updateClauses)} WHERE RecordId=$id";
+
+        foreach (var field in fills)
+        {
+            Bind(updateCmd, "$" + field, sac.Fields.GetValueOrDefault(field));
+        }
+        Bind(updateCmd, "$updated", DateTimeOffset.UtcNow.ToString("O"));
+        Bind(updateCmd, "$id", existingId);
+        updateCmd.ExecuteNonQuery();
+
+        return "merged";
     }
 
     /// <summary>Converts a string to Proper Case (Title Case), preserving non-letter characters.</summary>
