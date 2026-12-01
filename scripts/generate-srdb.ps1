@@ -48,6 +48,16 @@ $reportPath = Join-Path $sourceDir "import-audit.csv"
 $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Get-Location }
 $repoRoot = Split-Path -Parent $scriptDir
 $importerPath = Join-Path $repoRoot "src\LegacySacramentImport\bin\Release\net8.0\LegacySacramentImport.exe"
+
+# Auto-detect Lookup.xlsx if not provided
+if ([string]::IsNullOrEmpty($LookupFile))
+{
+    $autoLookup = Join-Path $sourceDir "Lookup.xlsx"
+    if (Test-Path $autoLookup)
+    {
+        $LookupFile = $autoLookup
+    }
+}
 if (-not (Test-Path $importerPath)) {
     Write-Host "ERROR: Importer executable not found at $importerPath" -ForegroundColor Red
     exit 1
@@ -236,7 +246,7 @@ if (Test-Path $flocknoteExchangePath)
 {
     Write-Host "[$stepNumber/5] Flocknote Sacrament Exchange" -ForegroundColor Cyan
     Write-Host "File: Flocknote Sacrament.xlsx" -ForegroundColor Gray
-    $cmdArgs = @("--input", "$flocknoteExchangePath", "--database", "$dbPath", "--report", "$reportPath") + $commitFlag
+    $cmdArgs = @("--input", "$flocknoteExchangePath", "--database", "$dbPath", "--report", "$reportPath") + $lookupFlag + $commitFlag
     & $importerPath @cmdArgs
     if ($LASTEXITCODE -eq 2)
     {
