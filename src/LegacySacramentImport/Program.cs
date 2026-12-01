@@ -1354,30 +1354,4 @@ internal static partial class Program
 
     private static string Csv(params string[] fields) =>
         string.Join(",", fields.Select(f => "\"" + f.Replace("\"", "\"\"") + "\""));
-
-        // Overload for PdsSacrament type
-        private static bool IsSacramentRecordEmpty(PdsSacrament sac)
-        {
-            // Check core fields
-            if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("SacramentDate"))) return false;
-            if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("Place"))) return false;
-            if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("Minister"))) return false;
-            if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("Volume"))) return false;
-            if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("Page"))) return false;
-            if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("Item"))) return false;
-            if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("Details"))) return false;
-
-            // Check sacrament-specific fields
-            if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("Name"))) return false;
-            if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("SponsorOne"))) return false;
-            if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("SponsorTwo"))) return false;
-            if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("ProxyOne"))) return false;
-            if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("ProxyTwo"))) return false;
-            if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("FatherName"))) return false;
-            if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("MotherName"))) return false;
-            if (!IsEmptyOrPlaceholder(sac.Fields.GetValueOrDefault("CanonicalNotations"))) return false;
-
-            // All fields are empty or placeholder
-            return true;
-        }
 }
