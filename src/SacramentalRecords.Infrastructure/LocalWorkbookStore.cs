@@ -20,12 +20,36 @@ public sealed class LocalWorkbookStore(LocalWorkbookOptions options) : IRegistry
             var headers = Headers(sheet);
             return Rows(sheet, headers)
                 .Select(row => ToPerson(row, headers))
-                .Where(person => string.IsNullOrWhiteSpace(search) ||
-                    ($"{person.GivenName} {person.MiddleName} {person.FamilyName} {person.MaidenName} {person.PdsMemberId} {person.FlocknoteId}")
-                    .Contains(search, StringComparison.OrdinalIgnoreCase))
+                .Where(person => string.IsNullOrWhiteSpace(search) || MatchesNameSearch(person, search))
                 .ToList();
         }
         finally { FileLock.Release(); }
+    }
+
+    private static bool MatchesNameSearch(Person person, string search)
+    {
+        var searchLower = search.Trim().ToLowerInvariant();
+        var given = (person.GivenName ?? "").ToLowerInvariant();
+        var middle = (person.MiddleName ?? "").ToLowerInvariant();
+        var family = (person.FamilyName ?? "").ToLowerInvariant();
+        var maiden = (person.MaidenName ?? "").ToLowerInvariant();
+        var pds = (person.PdsMemberId ?? "").ToLowerInvariant();
+        var flocknote = (person.FlocknoteId ?? "").ToLowerInvariant();
+
+        // Normalize spaces: concatenate fields and collapse multiple spaces
+        var fullText = $"{given} {middle} {family} {maiden} {pds} {flocknote}";
+        fullText = System.Text.RegularExpressions.Regex.Replace(fullText, @"\s+", " ").Trim();
+        
+        if (fullText.Contains(searchLower, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        // Individual field matches
+        if (given.Contains(searchLower) || family.Contains(searchLower) || 
+            middle.Contains(searchLower) || maiden.Contains(searchLower) ||
+            pds.Contains(searchLower) || flocknote.Contains(searchLower))
+            return true;
+
+        return false;
     }
 
     public async Task<Person?> GetPersonAsync(Guid recordId, CancellationToken cancellationToken)

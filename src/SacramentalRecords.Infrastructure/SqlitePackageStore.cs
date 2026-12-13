@@ -87,9 +87,16 @@ public sealed class SqlitePackageStore : IRegistryStore, IAsyncDisposable
         {
             await using var connection = Open();
             await using var command = connection.CreateCommand();
-            command.CommandText = "SELECT * FROM People WHERE @search = '' OR (GivenName || ' ' || COALESCE(MiddleName,'') || ' ' || FamilyName || ' ' || COALESCE(MaidenName,'') || ' ' || COALESCE(PdsMemberId,'') || ' ' || COALESCE(FlocknoteId,'')) LIKE @pattern COLLATE NOCASE ORDER BY FamilyName, GivenName";
-            command.Parameters.AddWithValue("@search", search.Trim());
-            command.Parameters.AddWithValue("@pattern", $"%{search.Trim()}%");
+            var trimmedSearch = search.Trim();
+            command.CommandText = @"SELECT * FROM People WHERE @search = '' OR
+                REPLACE(GivenName || ' ' || COALESCE(MiddleName,'') || ' ' || FamilyName || ' ' || COALESCE(MaidenName,'') || ' ' || COALESCE(PdsMemberId,'') || ' ' || COALESCE(FlocknoteId,''), '  ', ' ') LIKE @pattern COLLATE NOCASE OR
+                GivenName LIKE @pattern COLLATE NOCASE OR
+                FamilyName LIKE @pattern COLLATE NOCASE OR
+                MiddleName LIKE @pattern COLLATE NOCASE OR
+                MaidenName LIKE @pattern COLLATE NOCASE
+                ORDER BY FamilyName, GivenName";
+            command.Parameters.AddWithValue("@search", trimmedSearch);
+            command.Parameters.AddWithValue("@pattern", $"%{trimmedSearch}%");
             var result = new List<Person>();
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken)) result.Add(ReadPerson(reader));
