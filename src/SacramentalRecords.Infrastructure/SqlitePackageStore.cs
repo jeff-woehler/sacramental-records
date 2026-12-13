@@ -87,16 +87,11 @@ public sealed class SqlitePackageStore : IRegistryStore, IAsyncDisposable
         {
             await using var connection = Open();
             await using var command = connection.CreateCommand();
-            var trimmedSearch = search.Trim();
-            command.CommandText = @"SELECT * FROM People WHERE @search = '' OR
-                REPLACE(GivenName || ' ' || COALESCE(MiddleName,'') || ' ' || FamilyName || ' ' || COALESCE(MaidenName,'') || ' ' || COALESCE(PdsMemberId,'') || ' ' || COALESCE(FlocknoteId,''), '  ', ' ') LIKE @pattern COLLATE NOCASE OR
-                GivenName LIKE @pattern COLLATE NOCASE OR
-                FamilyName LIKE @pattern COLLATE NOCASE OR
-                MiddleName LIKE @pattern COLLATE NOCASE OR
-                MaidenName LIKE @pattern COLLATE NOCASE
-                ORDER BY FamilyName, GivenName";
-            command.Parameters.AddWithValue("@search", trimmedSearch);
-            command.Parameters.AddWithValue("@pattern", $"%{trimmedSearch}%");
+            // Every word typed must appear in some name/ID field, so "First Last" matches people with a middle name.
+            var terms = search.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            var conditions = terms.Select((_, i) => $"(GivenName || ' ' || COALESCE(MiddleName,'') || ' ' || FamilyName || ' ' || COALESCE(MaidenName,'') || ' ' || COALESCE(PdsMemberId,'') || ' ' || COALESCE(FlocknoteId,'')) LIKE @t{i} COLLATE NOCASE").ToList();
+            command.CommandText = $"SELECT * FROM People {(conditions.Count > 0 ? "WHERE " + string.Join(" AND ", conditions) : "")} ORDER BY FamilyName, GivenName";
+            for (var i = 0; i < terms.Length; i++) command.Parameters.AddWithValue($"@t{i}", $"%{terms[i]}%");
             var result = new List<Person>();
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken)) result.Add(ReadPerson(reader));

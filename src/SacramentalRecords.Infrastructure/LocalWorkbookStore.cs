@@ -28,28 +28,10 @@ public sealed class LocalWorkbookStore(LocalWorkbookOptions options) : IRegistry
 
     private static bool MatchesNameSearch(Person person, string search)
     {
-        var searchLower = search.Trim().ToLowerInvariant();
-        var given = (person.GivenName ?? "").ToLowerInvariant();
-        var middle = (person.MiddleName ?? "").ToLowerInvariant();
-        var family = (person.FamilyName ?? "").ToLowerInvariant();
-        var maiden = (person.MaidenName ?? "").ToLowerInvariant();
-        var pds = (person.PdsMemberId ?? "").ToLowerInvariant();
-        var flocknote = (person.FlocknoteId ?? "").ToLowerInvariant();
-
-        // Normalize spaces: concatenate fields and collapse multiple spaces
-        var fullText = $"{given} {middle} {family} {maiden} {pds} {flocknote}";
-        fullText = System.Text.RegularExpressions.Regex.Replace(fullText, @"\s+", " ").Trim();
-        
-        if (fullText.Contains(searchLower, StringComparison.OrdinalIgnoreCase))
-            return true;
-
-        // Individual field matches
-        if (given.Contains(searchLower) || family.Contains(searchLower) || 
-            middle.Contains(searchLower) || maiden.Contains(searchLower) ||
-            pds.Contains(searchLower) || flocknote.Contains(searchLower))
-            return true;
-
-        return false;
+        // Every word typed must appear somewhere in the name/ID text, so "First Last" matches people with a middle name.
+        var fullText = $"{person.GivenName} {person.MiddleName} {person.FamilyName} {person.MaidenName} {person.PdsMemberId} {person.FlocknoteId}";
+        return search.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+            .All(term => fullText.Contains(term, StringComparison.OrdinalIgnoreCase));
     }
 
     public async Task<Person?> GetPersonAsync(Guid recordId, CancellationToken cancellationToken)

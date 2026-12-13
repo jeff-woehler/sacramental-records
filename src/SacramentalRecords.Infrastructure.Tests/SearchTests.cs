@@ -42,6 +42,7 @@ public class LocalWorkbookStoreSearchTests
     [InlineData("John Smith", "John", "", "Smith")]
     [InlineData("John James Smith", "John", "James", "Smith")]
     [InlineData("James Smith", "John", "James", "Smith")]
+    [InlineData("Eileen East", "Eileen", "Marie", "East")] // First Last with a middle name on record
     [InlineData("john", "John", "", "Smith")] // Case-insensitive
     [InlineData("SMITH", "", "", "Smith")] // Case-insensitive
     public void MatchesNameSearch_WithValidCombinations_ReturnsTrue(string search, string given, string middle, string family)
