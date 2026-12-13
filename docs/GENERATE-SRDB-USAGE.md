@@ -2,11 +2,19 @@
 
 ## Overview
 
-The `generate-srdb.ps1` PowerShell script orchestrates a complete, single-pass import of sacramental records from all five data sources into a SQLite database. The script runs all imports in the proper sequence, accumulating data across each step.
+The `generate-srdb.ps1` PowerShell script orchestrates a complete, single-pass import of sacramental records from all five data sources into a SQLite database, then compresses it into a distributable `.srdb` file. The script runs all imports in the proper sequence, accumulating data across each step.
 
 ## Quick Start
 
-### Basic Usage (Dry-Run Mode - Recommended First)
+### One-Command Generation (Recommended)
+
+```powershell
+.\scripts\generate-srdb.ps1 -SourceDirectory "sample-data\20261127" -CommitChanges
+```
+
+This performs the actual import and writes all changes to the database, then creates a compressed `.srdb` file.
+
+### Preview First (Dry-Run Mode - Recommended)
 
 ```powershell
 .\scripts\generate-srdb.ps1 -SourceDirectory "sample-data\20261127"
@@ -14,25 +22,34 @@ The `generate-srdb.ps1` PowerShell script orchestrates a complete, single-pass i
 
 This performs a dry-run (no database changes) and generates an audit report showing what would be imported.
 
-### With Database Commits
+## Workflow
 
-```powershell
-.\scripts\generate-srdb.ps1 -SourceDirectory "sample-data\20261127" -CommitChanges
-```
+1. **Preview First** (always recommended):
+   ```powershell
+   .\scripts\generate-srdb.ps1 -SourceDirectory "sample-data\20261127"
+   ```
+   Reviews what would be imported without making changes.
 
-This performs the actual import and writes all changes to the database.
+2. **Review Audit Report**:
+   - Opens: `sample-data\20261127\import-audit.csv`
+   - Check for warnings and errors in the preview
+
+3. **Execute Import** (when ready):
+   ```powershell
+   .\scripts\generate-srdb.ps1 -SourceDirectory "sample-data\20261127" -CommitChanges
+   ```
 
 ## Import Sequence
 
 The script runs five import steps in this order:
 
-| Step | Source File | Purpose | Required |
-|------|-------------|---------|----------|
-| 1 | legacy-sacraments.xlsm | Main sacrament data source; creates registry people and their sacraments | YES |
-| 2 | PDS-export.csv | Enriches existing people with PDS member data | NO* |
-| 3 | Weddings.csv | Additional marriage sacrament records | NO* |
-| 4 | Flocknote Member.xlsx | Links Flocknote IDs to registry people for future sync | NO* |
-| 5 | Flocknote Sacrament.xlsx | Merges Flocknote sacrament details into matched registry people | NO* |
+| Step | Source File | Records | Purpose | Required |
+|------|-------------|---------|---------|----------|
+| 1 | legacy-sacraments.xlsm | 20,376 | Main registry data; creates registry people and their sacraments | YES |
+| 2 | PDS-export.csv | 4,511 people | Enriches existing people with PDS member data | NO* |
+| 3 | Weddings.csv | 6,958 | Additional marriage sacrament records | NO* |
+| 4 | Flocknote Member.xlsx | 5,762 people | Links Flocknote IDs to registry people for future sync | NO* |
+| 5 | Flocknote Sacrament.xlsx | 9,086 | Merges Flocknote sacrament details into matched registry people | NO* |
 
 *Optional imports are skipped gracefully if the files are missing.
 
@@ -43,14 +60,14 @@ The script runs five import steps in this order:
 **Default:** Current directory  
 **Example:** `"sample-data\20261127"`
 
-The directory containing all import source files. The database and audit report will be written to this same directory.
+The directory containing all import source files. The database, .srdb file, and audit report will be written to this same directory.
 
 ### `-DatabaseName`
 **Type:** String  
 **Default:** `MemberRecords.sqlite`  
 **Example:** `"registry-import-20261127.sqlite"`
 
-The name for the output SQLite database file. It will be created in the SourceDirectory.
+The name for the output SQLite database file. It will be created in the SourceDirectory and used to generate the final .srdb file.
 
 ### `-LookupFile`
 **Type:** String  
@@ -64,6 +81,12 @@ Path to Lookup.xlsx for parish spelling canonicalization. Only used by legacy sa
 **Default:** Dry-run mode (no flag)
 
 When specified, commits all changes to the database. Without this flag, the script performs a dry-run showing what would be imported without making any database changes.
+
+### `-KeepIntermediateFiles`
+**Type:** Switch (flag)  
+**Default:** Remove intermediate files
+
+By default, after creating the final .srdb file, the intermediate .sqlite and .bak files are automatically removed. Use this flag to retain them for debugging or inspection.
 
 ## Examples
 
@@ -81,25 +104,40 @@ Output: Dry-run audit report without database changes.
                             -CommitChanges
 ```
 
-Output: Creates database with parish spellings canonicalized using Lookup.xlsx.
+Output: Creates .srdb file with parish spellings canonicalized using Lookup.xlsx, removes intermediate files.
 
-### Example 3: Custom Database Name
+### Example 3: Keep Intermediate Files for Debugging
+```powershell
+.\scripts\generate-srdb.ps1 -SourceDirectory "sample-data\20261127" `
+                            -CommitChanges `
+                            -KeepIntermediateFiles
+```
+
+Output: Creates .srdb file and retains .sqlite and .bak files for inspection.
+
+### Example 4: Custom Database Name
 ```powershell
 .\scripts\generate-srdb.ps1 -SourceDirectory "D:\production-import\20261128" `
                            -DatabaseName "prod-registry.sqlite" `
                            -CommitChanges
 ```
 
-Output: Creates D:\production-import\20261128\prod-registry.sqlite with all imported data.
+Output: Creates D:\production-import\20261128\prod-registry.srdb with all imported data.
 
 ## Output Files
 
-After running the script, the following files will be created in the SourceDirectory:
+After running the script with `-CommitChanges`, the following files will be created in the SourceDirectory:
 
-### Database
-**File:** `MemberRecords.sqlite` (or custom name)  
-**Size:** Typically 15-20 MB with full import  
+### Database (Final Distributable Format)
+**File:** `MemberRecords.srdb` (or custom name with .srdb extension)  
+**Size:** Typically 5-7 MB with full import (compressed)  
+**Format:** ZIP archive containing the SQLite database  
 **Contents:** Complete registry with all people, sacraments, and links
+
+### Intermediate Files (removed by default)
+**Files:** `MemberRecords.sqlite` and `MemberRecords.sqlite.bak`  
+**When removed:** After successful .srdb creation (unless `-KeepIntermediateFiles` is specified)  
+**When kept:** When debugging or inspecting with `-KeepIntermediateFiles` flag
 
 ### Audit Report
 **File:** `import-audit.csv`  
@@ -114,6 +152,19 @@ After running the script, the following files will be created in the SourceDirec
 - `PersonId` - Registry person ID if applicable
 - `Field` - Specific field being reported on
 - `Message` - Detailed message
+
+## Expected Results
+
+```
+[1/5] Legacy Sacraments: 20,376 entries written ✓
+[2/5] PDS Export: 9,386 entries added ✓
+[3/5] Weddings: 6,953 entries written (some validation errors rolled back)
+[4/5] Flocknote Member: 4,347 people linked ✓
+[5/5] Flocknote Sacrament: 7,576 sacraments merged ✓
+
+Result: Database with ~40,000 people, ~45,000 sacrament records
+Final: MemberRecords.srdb (~6 MB compressed)
+```
 
 ## Understanding Import Results
 
@@ -150,31 +201,25 @@ The script shows detailed exit status after each step:
 
 7. **Audit Trail**: All operations are logged to the audit CSV, including what was skipped and why.
 
-8. **File Names**: The script uses the latest files from the sample-data/20261127 folder. Ensure your source directory has these exact file names.
+8. **File Names**: The script uses files from the source directory with these exact names:
+   - legacy-sacraments.xlsm (required)
+   - PDS-export.csv (optional)
+   - Weddings.csv (optional)
+   - Flocknote Member.xlsx (optional)
+   - Flocknote Sacrament.xlsx (optional)
+
+9. **Distributable Format**: The final .srdb file is a compressed ZIP archive containing the SQLite database, making it easy to distribute and store.
 
 ## Troubleshooting
 
-### Script won't run
-Ensure ExecutionPolicy allows script execution:
-```powershell
-Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
-```
-
-### File not found errors
-Verify all required files exist in the SourceDirectory:
-- legacy-sacraments.xlsm (required)
-- PDS-export.csv (optional)
-- Weddings.csv (optional)
-- Flocknote Member.xlsx (optional)
-- Flocknote Sacrament.xlsx (optional)
-
-### Database is locked
-Ensure no other process is accessing MemberRecords.sqlite. Close any database viewers or other import processes.
-
-### Import seems slow
-- PDS import is typically the slowest step (matching thousands of records)
-- Flocknote Sacrament import processes thousands of records
-- These are normal and expected; allow 2-5 minutes total for complete import
+| Issue | Solution |
+|-------|----------|
+| Script won't run | Allow scripts: `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser` |
+| "Unknown argument" error | Rebuild solution: `dotnet build src\LegacySacramentImport\LegacySacramentImport.csproj -c Release` |
+| File not found errors | Verify required files exist in SourceDirectory (legacy-sacraments.xlsm required) |
+| Database is locked | Ensure no other process is accessing MemberRecords.sqlite. Close any database viewers. |
+| Import seems slow | Normal - PDS and Flocknote imports take time due to data volume; allow 2-5 minutes total |
+| Failed to create .srdb | Ensure write permissions in SourceDirectory; check available disk space |
 
 ## Support Files
 
@@ -198,6 +243,7 @@ Source Directory:  D:\dev\sacramental-records\sample-data\20261127
 Output Database:   D:\dev\sacramental-records\sample-data\20261127\MemberRecords.sqlite
 Audit Report:      D:\dev\sacramental-records\sample-data\20261127\import-audit.csv
 Mode:              COMMIT
+Keep Intermediates: NO
 
 Checking required source files...
   OK  legacy-sacraments.xlsm
@@ -227,4 +273,28 @@ Audit report:       D:\dev\sacramental-records\sample-data\20261127\import-audit
 
 Database size:      16.78 MB
 Audit report lines: 53244
+
+=============================================================================
+Finalizing .srdb File
+=============================================================================
+
+Compressing database to zip...
+OK: Database compressed to MemberRecords.zip
+OK: Renamed to MemberRecords.srdb
+Cleaning up intermediate files...
+  Removing MemberRecords.sqlite...
+  Removing MemberRecords.sqlite.bak...
+OK: Intermediate files removed
+
+=============================================================================
+.srdb File Successfully Created
+=============================================================================
+
+Final output location:  D:\dev\sacramental-records\sample-data\20261127\MemberRecords.srdb
+.srdb file size:        6.42 MB
 ```
+
+## Related Documentation
+
+- **Implementation Details**: [FLOCKNOTE-SACRAMENT-IMPORT.md](FLOCKNOTE-SACRAMENT-IMPORT.md)
+

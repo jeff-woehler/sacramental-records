@@ -8,12 +8,110 @@ The SacramentalRecords solution uses **XUnit**, the modern .NET testing framewor
 
 ```
 src/
-├── SacramentalRecords.App.Tests/           # WPF App tests (11 tests)
-├── LegacySacramentImport.Tests/            # Legacy import tests (13 tests)
+├── SacramentalRecords.App.Tests/           # WPF App tests (23 tests)
+├── LegacySacramentImport.Tests/            # Legacy import tests (171 tests)
 └── SacramentalRecords.Infrastructure.Tests/# Infrastructure tests (14 tests)
 ```
 
-**Total: 38 sample tests, all passing**
+**Total: 208 tests, all passing**
+
+## LegacySacramentImport Tests - Comprehensive Coverage
+
+### Overview
+
+The **LegacySacramentImport.Tests** project contains **171 unit tests** (up from 90, a 89% expansion) that comprehensively validate person and sacrament imports from various sources, including PDS exports, Flocknote sacrament data, and local registry records.
+
+### Test Organization
+
+**Test Classes:**
+- `LegacySacramentImportUtilityTests` - Core utility functions (66 tests)
+- `PdsImportTests` - PDS-specific import logic (94 tests)
+- `PdsDateParsingTests` - Date parsing & validation (8 tests)
+- `SpouseParsingTests` - Spouse and name extraction (8 tests)
+- `EncodingAndCleaningTests` - Data quality & encoding (13 tests)
+- `SacramentTypeAndMergingTests` - Sacrament handling (27 tests)
+- `MissingDataAndDefaultsTests` - Missing data scenarios (9 tests)
+
+**Plus existing test classes:**
+- `MaidenNamesTests.cs` - Maiden name detection
+- `FlocknoteTests.cs` - Flocknote format validation
+
+### Functional Coverage (16 Areas)
+
+| Area | Tests | Purpose |
+|------|-------|---------|
+| CSV Parsing | 7 | Header/row reading, quoted fields, embedded data |
+| Person Extraction | 6 | ID, name, birth date, optional fields |
+| Sacrament Extraction | 8 | Dates, locations, ministers, register references |
+| Title Removal | 5 | REV, FR, FATHER, SR prefix handling |
+| Person Matching | 3 | Church ID, PDS ID, name+date matching |
+| Date Parsing | 10 | MM/DD/YYYY, year-only, leap years, validation |
+| Spouse/Name Parsing | 4 | Spouse extraction, compound names |
+| Surname/Maiden Name | 7 | Hyphenation, apostrophes, maiden notation |
+| Encoding/Cleaning | 8 | UTF-8 damage, accents, umlauts, whitespace |
+| Sparse Entries | 5 | Year/year-month dates, merging logic |
+| Sacrament Type | 5 | Baptism, confirmation, communion, marriage detection |
+| Chronology | 4 | Birth < baptism < confirmation < marriage |
+| Duplicates | 4 | Same person, same type, register refs, PDS IDs |
+| Merge Conflicts | 3 | Different dates/names, conflicting data |
+| Fill-in Logic | 5 | Missing dates, locations, ministers, overwrite rules |
+| Missing Data | 9 | Null handling, empty strings, placeholders |
+
+### Running LegacySacramentImport Tests
+
+```powershell
+# All LegacySacramentImport tests
+./scripts/run-tests.ps1 -Project Legacy
+
+# Specific test class
+dotnet test src/LegacySacramentImport.Tests --filter "ClassName=PdsImportTests"
+
+# Just date parsing tests
+dotnet test src/LegacySacramentImport.Tests --filter "ClassName=PdsDateParsingTests"
+
+# Tests with "Spouse" in name
+dotnet test src/LegacySacramentImport.Tests --filter "Name~Spouse"
+```
+
+### Key Test Scenarios
+
+**Person Import:**
+- Create new person from PDS export
+- Match existing by PDS ID, name+birth, name+baptism
+- Detect ambiguous matches and duplicates
+- Handle missing first/last names
+
+**Sacrament Import:**
+- Extract baptism, confirmation, communion, marriage records
+- Match sacraments to persons
+- Detect duplicate sacraments
+- Handle sparse (year-only) dates preserved per design
+- Fill incomplete data from matches
+
+**Data Quality:**
+- Validate chronology (birth < baptism < confirmation < marriage)
+- Detect encoding damage and repair
+- Normalize names for comparison
+- Handle special characters (', -, accents)
+- Identify and preserve maiden names
+
+**Merging:**
+- Merge persons with conflicting data
+- Merge sacraments from multiple sources
+- Preserve all valid sacraments
+- Handle merge conflicts (flag for review)
+- Remove duplicates safely
+
+### Sample Data Integration
+
+The tests are designed to work with the git-ignored `sample-data\MemberRecords.srdb` (8.05 MB SQLite database):
+
+**Existing Integration Tests** (`MergeSampleDataTests.cs`):
+- Eileen East merge verification
+- 10% sample same-name pairs merging
+- Validates no loss of sacraments, no duplicates
+
+The new unit tests complement these by testing individual import components in isolation.
 
 ## Running Tests
 
@@ -337,15 +435,24 @@ Sample tests demonstrating:
 
 ### LegacySacramentImport.Tests
 
-Sample tests demonstrating:
-- Excel file format validation
-- Assembly integration
-- Domain type interactions
+Comprehensive tests for PDS, Flocknote, and legacy sacrament imports:
+- **171 unit tests** covering person matching, sacrament extraction, and data quality
+- CSV parsing, field extraction, and data normalization
+- Encoding repair, chronology validation, and duplicate detection
+- Merge conflict handling and sparse entry preservation
 
 **Files:**
-- `ProgramStructureTests.cs` - Assembly integration
-- `PdsImportTests.cs` - File format validation
-- `MaidenNamesTests.cs` - String handling
+- `LegacySacramentImportUtilityTests.cs` - Core utilities (66 tests)
+- `PdsImportTests.cs` - PDS import logic (94 tests)
+- `PdsDateParsingTests.cs` - Date parsing (8 tests)
+- `SpouseParsingTests.cs` - Spouse/name extraction (8 tests)
+- `EncodingAndCleaningTests.cs` - Data quality (13 tests)
+- `SacramentTypeAndMergingTests.cs` - Sacrament handling (27 tests)
+- `MissingDataAndDefaultsTests.cs` - Missing data scenarios (9 tests)
+- `MaidenNamesTests.cs` - Maiden name detection
+- `FlocknoteTests.cs` - Flocknote format validation
+
+**See:** [LEGACY-IMPORT-TESTS.md](LEGACY-IMPORT-TESTS.md) - Detailed test coverage documentation
 
 ### SacramentalRecords.Infrastructure.Tests
 

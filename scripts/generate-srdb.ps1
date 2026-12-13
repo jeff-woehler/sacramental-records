@@ -12,7 +12,8 @@
     5. Flocknote Sacrament (xlsx) - Imports sacrament details from Flocknote
     
     All imports use the same database with accumulated data, audit reports are appended.
-    Final database and audit report are placed in the source directory.
+    Final database is compressed to .zip, renamed to .srdb, and placed in the source directory.
+    By default, intermediate .sqlite and .bak files are removed; use -KeepIntermediateFiles to retain them.
     
 .PARAMETER SourceDirectory
     Directory containing all import source files (default: current directory)
@@ -26,17 +27,27 @@
 .PARAMETER CommitChanges
     If specified, commits changes; otherwise runs dry-run only
     
-.EXAMPLE
-    .\run-complete-import.ps1 -SourceDirectory "D:\sample-data\20261127" -CommitChanges
+.PARAMETER KeepIntermediateFiles
+    If specified, retains .sqlite and .bak files after creating .srdb; otherwise they are removed
     
-    Runs all imports in sequence with actual database changes
+.EXAMPLE
+    .\generate-srdb.ps1 -SourceDirectory "D:\sample-data\20261127" -CommitChanges
+    
+    Runs all imports in sequence with actual database changes, then creates .srdb file
+    and removes intermediate files.
+    
+.EXAMPLE
+    .\generate-srdb.ps1 -SourceDirectory "D:\sample-data\20261127" -CommitChanges -KeepIntermediateFiles
+    
+    Runs all imports, creates .srdb file, and keeps intermediate .sqlite and .bak files.
 #>
 
 param(
     [string]$SourceDirectory = (Get-Location),
     [string]$DatabaseName = "MemberRecords.sqlite",
     [string]$LookupFile = $null,
-    [switch]$CommitChanges
+    [switch]$CommitChanges,
+    [switch]$KeepIntermediateFiles
 )
 
 $ErrorActionPreference = "Stop"
@@ -71,6 +82,7 @@ Write-Host "Source Directory:  $sourceDir"
 Write-Host "Output Database:   $dbPath"
 Write-Host "Audit Report:      $reportPath"
 Write-Host "Mode:              $(if ($CommitChanges) { 'COMMIT' } else { 'DRY-RUN' })"
+Write-Host "Keep Intermediates: $(if ($KeepIntermediateFiles) { 'YES' } else { 'NO' })"
 Write-Host ""
 
 # Verify all required files exist
@@ -302,4 +314,103 @@ Write-Host "To review audit report, open:" -ForegroundColor Gray
 Write-Host "  $reportPath" -ForegroundColor Cyan
 Write-Host ""
 
+# Finalize .srdb file by zipping the .sqlite database
+if (Test-Path $dbPath)
+{
+    Write-Host "=============================================================================" -ForegroundColor Cyan
+    Write-Host "Finalizing .srdb File" -ForegroundColor Cyan
+    Write-Host "=============================================================================" -ForegroundColor Cyan
+    Write-Host ""
+    
+    # Create paths for temporary zip and final srdb
+    $dbName = [System.IO.Path]::GetFileName($dbPath)
+    $dbDirectory = [System.IO.Path]::GetDirectoryName($dbPath)
+    $zipPath = Join-Path $dbDirectory "$([System.IO.Path]::GetFileNameWithoutExtension($dbName)).zip"
+    $srdbPath = Join-Path $dbDirectory "$([System.IO.Path]::GetFileNameWithoutExtension($dbName)).srdb"
+    $bakPath = Join-Path $dbDirectory "$($dbName).bak"
+    
+    try
+    {
+        # Remove existing zip if present
+        if (Test-Path $zipPath)
+        {
+            Write-Host "Removing existing zip file..." -ForegroundColor Yellow
+            Remove-Item $zipPath -Force
+        }
+        
+        # Compress the sqlite file
+        Write-Host "Compressing database to zip..." -ForegroundColor Cyan
+        Compress-Archive -Path $dbPath -DestinationPath $zipPath -Force
+        Write-Host "OK: Database compressed to $([System.IO.Path]::GetFileName($zipPath))" -ForegroundColor Green
+        
+        # Remove existing srdb if present
+        if (Test-Path $srdbPath)
+        {
+            Write-Host "Removing existing .srdb file..." -ForegroundColor Yellow
+            Remove-Item $srdbPath -Force
+        }
+        
+        # Rename zip to srdb
+        Rename-Item -Path $zipPath -NewName ([System.IO.Path]::GetFileName($srdbPath)) -Force
+        Write-Host "OK: Renamed to $([System.IO.Path]::GetFileName($srdbPath))" -ForegroundColor Green
+        
+        # Clean up intermediate files if not keeping them
+        if (-not $KeepIntermediateFiles)
+        {
+            Write-Host ""
+            Write-Host "Cleaning up intermediate files..." -ForegroundColor Yellow
+            
+            if (Test-Path $dbPath)
+            {
+                Write-Host "  Removing $dbName..." -ForegroundColor Gray
+                Remove-Item $dbPath -Force
+            }
+            
+            # Remove any .bak files with the same base name
+            $dbBaseName = [System.IO.Path]::GetFileNameWithoutExtension($dbName)
+            $bakFiles = Get-Item -Path "$dbDirectory\$dbBaseName*.bak" -Force -ErrorAction SilentlyContinue
+            if ($bakFiles)
+            {
+                foreach ($bakFile in $bakFiles)
+                {
+                    Write-Host "  Removing $($bakFile.Name)..." -ForegroundColor Gray
+                    Remove-Item $bakFile.FullName -Force
+                }
+            }
+            
+            Write-Host "OK: Intermediate files removed" -ForegroundColor Green
+        }
+        else
+        {
+            Write-Host ""
+            Write-Host "Keeping intermediate files as requested" -ForegroundColor Cyan
+        }
+        
+        Write-Host ""
+        Write-Host "=============================================================================" -ForegroundColor Cyan
+        Write-Host ".srdb File Successfully Created" -ForegroundColor Cyan
+        Write-Host "=============================================================================" -ForegroundColor Cyan
+        Write-Host ""
+        Write-Host "Final output location:  $srdbPath" -ForegroundColor Green
+        Write-Host ""
+        
+        if (Test-Path $srdbPath)
+        {
+            $srdbSize = (Get-Item $srdbPath).Length / 1MB
+            Write-Host ".srdb file size:        $([math]::Round($srdbSize, 2)) MB" -ForegroundColor Green
+        }
+    }
+    catch
+    {
+        Write-Host "ERROR: Failed to finalize .srdb file: $_" -ForegroundColor Red
+        exit 1
+    }
+}
+else
+{
+    Write-Host "ERROR: Database file not found at $dbPath - cannot create .srdb file" -ForegroundColor Red
+    exit 1
+}
+
+Write-Host ""
 exit 0
