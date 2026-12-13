@@ -1,4 +1,5 @@
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -29,6 +30,8 @@ public partial class MainWindow : Window
     private SqlitePackageStore? _packageStore;
     private string? _packagePath;
     private bool _isClosing;
+    private string? _currentSortColumn;
+    private bool _sortAscending = true;
 
     public MainWindow()
     {
@@ -72,7 +75,7 @@ public partial class MainWindow : Window
         try
         {
             var people = await _registry.SearchPeopleAsync(SearchBox.Text);
-            PeopleGrid.ItemsSource = people;
+            PeopleGrid.ItemsSource = ApplySorting(people);
             StatusText.Text = StatusMessages.RecordsFound(people.Count);
         }
         catch (Exception ex) { StatusText.Text = ex.Message; }
@@ -521,11 +524,65 @@ public partial class MainWindow : Window
         if (_registry is null) return;
         try
         {
-            PeopleGrid.ItemsSource = await _registry.SearchPeopleAsync(SearchBox.Text);
+            var people = await _registry.SearchPeopleAsync(SearchBox.Text);
+            PeopleGrid.ItemsSource = ApplySorting(people);
             StatusText.Text = _packageStore?.HasUnpublishedChanges == true
                 ? StatusMessages.PeopleRefreshedUnpublished
                 : StatusMessages.PeopleRefreshed;
         }
         catch (Exception ex) { StatusText.Text = ex.Message; }
+    }
+
+    private void ColumnHeader_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not TextBlock header) return;
+        
+        var columnName = header.Tag as string;
+        if (string.IsNullOrEmpty(columnName)) return;
+
+        if (_currentSortColumn == columnName)
+        {
+            _sortAscending = !_sortAscending;
+        }
+        else
+        {
+            _currentSortColumn = columnName;
+            _sortAscending = true;
+        }
+
+        if (PeopleGrid.ItemsSource is IEnumerable<Person> people)
+        {
+            PeopleGrid.ItemsSource = ApplySorting(people.ToList());
+        }
+    }
+
+    private List<Person> ApplySorting(IEnumerable<Person> people)
+    {
+        if (string.IsNullOrEmpty(_currentSortColumn))
+            return people.ToList();
+
+        var query = people.AsEnumerable();
+        
+        query = _currentSortColumn switch
+        {
+            "FamilyName" => _sortAscending 
+                ? query.OrderBy(p => p.FamilyName ?? "")
+                : query.OrderByDescending(p => p.FamilyName ?? ""),
+            "GivenName" => _sortAscending
+                ? query.OrderBy(p => p.GivenName ?? "")
+                : query.OrderByDescending(p => p.GivenName ?? ""),
+            "BirthDate" => _sortAscending
+                ? query.OrderBy(p => p.BirthDate)
+                : query.OrderByDescending(p => p.BirthDate),
+            "Status" => _sortAscending
+                ? query.OrderBy(p => p.Status ?? "")
+                : query.OrderByDescending(p => p.Status ?? ""),
+            "FlocknoteId" => _sortAscending
+                ? query.OrderBy(p => p.FlocknoteId ?? "")
+                : query.OrderByDescending(p => p.FlocknoteId ?? ""),
+            _ => query
+        };
+
+        return query.ToList();
     }
 }

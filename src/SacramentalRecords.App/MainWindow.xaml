@@ -78,11 +78,13 @@
               <ColumnDefinition Width="1.35*" />
               <ColumnDefinition Width="1*" />
               <ColumnDefinition Width="1.1*" />
+              <ColumnDefinition Width="1*" />
             </Grid.ColumnDefinitions>
-            <TextBlock Text="FAMILY NAME" Style="{StaticResource CardLabel}" />
-            <TextBlock Grid.Column="1" Text="GIVEN NAME" Style="{StaticResource CardLabel}" />
-            <TextBlock Grid.Column="2" Text="BIRTH DATE" Style="{StaticResource CardLabel}" />
-            <TextBlock Grid.Column="3" Text="STATUS" Style="{StaticResource CardLabel}" />
+            <TextBlock Text="FAMILY NAME" Style="{StaticResource CardLabel}" Cursor="Hand" ToolTip="Click to sort" MouseDown="ColumnHeader_MouseDown" Tag="FamilyName" />
+            <TextBlock Grid.Column="1" Text="GIVEN NAME" Style="{StaticResource CardLabel}" Cursor="Hand" ToolTip="Click to sort" MouseDown="ColumnHeader_MouseDown" Tag="GivenName" />
+            <TextBlock Grid.Column="2" Text="BIRTH DATE" Style="{StaticResource CardLabel}" Cursor="Hand" ToolTip="Click to sort" MouseDown="ColumnHeader_MouseDown" Tag="BirthDate" />
+            <TextBlock Grid.Column="3" Text="STATUS" Style="{StaticResource CardLabel}" Cursor="Hand" ToolTip="Click to sort" MouseDown="ColumnHeader_MouseDown" Tag="Status" />
+            <TextBlock Grid.Column="4" Text="FLOCKNOTE ID" Style="{StaticResource CardLabel}" Cursor="Hand" ToolTip="Click to sort" MouseDown="ColumnHeader_MouseDown" Tag="FlocknoteId" />
           </Grid>
         </Border>
         <ListBox x:Name="PeopleGrid"
@@ -136,11 +138,13 @@
                   <ColumnDefinition Width="1.35*" />
                   <ColumnDefinition Width="1*" />
                   <ColumnDefinition Width="1.1*" />
+                  <ColumnDefinition Width="1*" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Text="{Binding FamilyName, TargetNullValue=—}" FontSize="15" Margin="0,0,12,0" />
                 <TextBlock Grid.Column="1" Text="{Binding GivenName, TargetNullValue=—}" FontSize="15" Margin="0,0,12,0" />
                 <TextBlock Grid.Column="2" Text="{Binding BirthDate, StringFormat={}{0:d}, TargetNullValue=—}" FontSize="15" Margin="0,0,12,0" />
-                <TextBlock Grid.Column="3" Text="{Binding Status, Converter={StaticResource StatusDisplayConverter}}" FontSize="15" />
+                <TextBlock Grid.Column="3" Text="{Binding Status, Converter={StaticResource StatusDisplayConverter}}" FontSize="15" Margin="0,0,12,0" />
+                <TextBlock Grid.Column="4" Text="{Binding FlocknoteId, TargetNullValue=—}" FontSize="15" />
               </Grid>
             </DataTemplate>
           </ListBox.ItemTemplate>
