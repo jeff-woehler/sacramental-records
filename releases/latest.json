@@ -1,6 +1,6 @@
 {
-    "version":  "1.2.13",
-    "package":  "SacramentalRecords-1.2.13.zip",
-    "sha256":  "8B362AB18FDB4EB04800D31957C7E8C84438A116E9F5D7D5794DFAEFDF5965B1",
-    "notes":  "- Release 1.2.12\n- Improve flocknote import process\n- Finished merge feature.\n- Added ability to merge duplicate person records\n- User-selectable UI spacing; Scoped Flocknote import/export\n- Committing release notes update for v1.2.3"
+  "version": "1.3.7",
+  "package": "SacramentalRecords-1.3.7.zip",
+  "sha256": "B9908B5A6797B9E3939C8FFFB3C10144E8A2E94E02588BCE5ACE7FCB38A86746",
+  "notes": "- fix: merge sacraments field by field without duplicates\n- Add Flocknote ID column and sortable column headers to main window\n- Merge pull request #1 from jeff-woehler/jeffw\n- build: integrate test infrastructure and documentation\n- fix: match each search word independently so First Last finds people with middle names\n- feat: enhance search to support multiple name combinations\n- Implement blank-field merging for Flocknote Sacrament Exchange\n- Fix: Pass lookup file to Flocknote Sacrament Exchange step\n- Improve sacrament merge for PDS\n- Fixing a bug in PDS import\n- Fixed a flag in the sacrament merge\n- Added ability for partial dates (year-only or year-month)\n- Added flocknote sacrament import"
 }
