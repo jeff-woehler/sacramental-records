@@ -166,6 +166,7 @@ internal static partial class Program
         }
 
         var cleared = ClearRedundantPersonBaptismFields(connection, transaction);
+        var duplicatesMerged = DetectAndMergePotentialDuplicates(connection, transaction, state);
         ReportUnmappedParishes();
         if (options.Commit && _errors == 0)
         {
@@ -176,7 +177,6 @@ internal static partial class Program
             // Merge sparse (year-only) sacrament entries into full records
             MergeSparseEntries(connection);
         }
-        else transaction.Rollback();
 
         WriteReport(options.Report, "pds");
         Console.WriteLine($"""
@@ -185,6 +185,7 @@ internal static partial class Program
             People created: {created}; rows skipped as ambiguous: {skipped}
             Entries {(options.Commit ? "added" : "planned")}: {inserted}; existing entries with blanks filled: {updated}
             Person-level baptism fields cleared (superseded by a baptism record): {cleared}
+            Potential duplicates auto-merged: {duplicatesMerged}
             Warnings: {_warnings}
             Errors: {_errors}
             Report: {Path.GetFullPath(options.Report)}
@@ -817,5 +818,225 @@ internal static partial class Program
         }
 
         Console.WriteLine($"Merged {merged} sparse entries, skipped {skipped}");
+    }
+
+    private static int DetectAndMergePotentialDuplicates(SqliteConnection connection, SqliteTransaction transaction, PdsState state)
+    {
+        // Post-import duplicate detection and automatic resolution (Layer 1)
+        // ================================================================
+        // This runs AFTER all PDS, legacy, and weddings imports are complete but BEFORE final commit.
+        // It detects people records with:
+        // - Identical normalized names
+        // - Identical birth dates
+        // - Identical baptism dates
+        //
+        // HIGH CONFIDENCE merge (AUTO):
+        //   Same name + dates + identical sacrament records (type, date, place, minister)
+        //   → Merge p2 into p1 (delete p2, move all sacraments to p1)
+        //   Rationale: Identical sacrament records indicate the same person, not twins
+        //   (twins would have different godparents, different times/places, etc.)
+        //
+        // LOW CONFIDENCE detection (WARN ONLY):
+        //   Same name + dates + different sacraments
+        //   → Log warning for manual review (could be twins or siblings)
+        //
+        // This prevents false merges (twins) while catching obvious duplicates that slip through
+        // the initial import matching logic (e.g., Eileen East appearing twice in legacy records).
+        
+        Console.WriteLine("Detecting potential duplicate persons (same name, birth date, baptism date)...");
+
+        // Load all people from database
+        var allPeople = new List<(Guid Id, string Given, string? Middle, string Family, DateOnly? Birth, DateOnly? Baptism, string? PdsId)>();
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.Transaction = transaction;
+            cmd.CommandText = @"
+                SELECT RecordId, GivenName, MiddleName, FamilyName, BirthDate, BaptismDate, PdsMemberId
+                FROM People
+                ORDER BY FamilyName, GivenName";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                allPeople.Add((
+                    Guid.Parse(reader.GetString(0)),
+                    reader.GetString(1),
+                    reader.IsDBNull(2) ? null : reader.GetString(2),
+                    reader.GetString(3),
+                    reader.IsDBNull(4) ? null : DateOnly.Parse(reader.GetString(4)),
+                    reader.IsDBNull(5) ? null : DateOnly.Parse(reader.GetString(5)),
+                    reader.IsDBNull(6) ? null : reader.GetString(6)
+                ));
+            }
+        }
+
+        // Group by name to find candidates
+        var nameGroups = allPeople
+            .GroupBy(p => (Given: p.Given.Trim().ToLowerInvariant(), Family: p.Family.Trim().ToLowerInvariant()))
+            .Where(g => g.Count() > 1)
+            .ToList();
+
+        int mergedCount = 0;
+        var mergedIds = new HashSet<Guid>();
+
+        foreach (var group in nameGroups)
+        {
+            var people = group.OrderBy(p => p.Id).ToList();
+            
+            // Check all pairs
+            for (var i = 0; i < people.Count; i++)
+            {
+                if (mergedIds.Contains(people[i].Id)) continue;
+                
+                for (var j = i + 1; j < people.Count; j++)
+                {
+                    if (mergedIds.Contains(people[j].Id)) continue;
+                    
+                    var p1 = people[i];
+                    var p2 = people[j];
+
+                    // Check if birth and baptism dates match
+                    if (p1.Birth != p2.Birth || p1.Baptism != p2.Baptism)
+                        continue;
+
+                    // Both have identical name, birth date, and baptism date
+                    // Check confidence: do they have identical sacraments?
+                    var p1Sacraments = GetPersonSacraments(connection, transaction, p1.Id);
+                    var p2Sacraments = GetPersonSacraments(connection, transaction, p2.Id);
+
+                    bool identicalSacraments = AreIdenticalSacraments(p1Sacraments, p2Sacraments);
+                    
+                    if (identicalSacraments)
+                    {
+                        // HIGH CONFIDENCE: Same name + dates + identical sacraments = definite duplicate
+                        // Auto-merge by consolidating p2 into p1 and deleting p2
+                        // Also: intelligently capture maiden name if family names differ
+                        string? maidenToCapture = IntelligentlyDetectMaidenName(p1, p2);
+                        MergePersonRecord(connection, transaction, p1.Id, p2.Id, maidenToCapture);
+                        mergedIds.Add(p2.Id);
+                        PdsNote(0, "duplicate", "info", "auto-merged", "", "", 
+                            $"Auto-merged duplicate: {p1.Given} {p1.Family} (birth {p1.Birth:yyyy-MM-dd}, baptism {p1.Baptism:yyyy-MM-dd}) consolidated records" +
+                            (maidenToCapture is not null ? $"; captured maiden name: {maidenToCapture}" : ""));
+                        mergedCount++;
+                    }
+                    else if (p1.Birth.HasValue && p2.Birth.HasValue && p1.Baptism.HasValue && p2.Baptism.HasValue)
+                    {
+                        // LOW CONFIDENCE: Same name and dates but different sacraments
+                        // Could be twins - only warn, don't merge
+                        PdsNote(0, "duplicate", "warning", "potential-twins", "", "",
+                            $"Potential duplicate or twins: {p1.Given} {p1.Family} (ID {p1.Id}) and ID {p2.Id} have identical name, birth date {p1.Birth:yyyy-MM-dd}, and baptism date {p1.Baptism:yyyy-MM-dd} but different sacraments. ACTION: manual review required");
+                    }
+                }
+            }
+        }
+
+        Console.WriteLine($"Potential duplicates auto-merged: {mergedCount}");
+        return mergedCount;
+    }
+
+    private static List<(string Type, DateOnly? Date, string? Place, string? Minister)> GetPersonSacraments(SqliteConnection connection, SqliteTransaction transaction, Guid personId)
+    {
+        var sacraments = new List<(string, DateOnly?, string?, string?)>();
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.Transaction = transaction;
+            cmd.CommandText = @"
+                SELECT SacramentType, SacramentDate, Place, Minister
+                FROM Sacraments
+                WHERE PersonRecordId = @personId
+                ORDER BY SacramentType, SacramentDate";
+            cmd.Parameters.AddWithValue("@personId", personId.ToString());
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                sacraments.Add((
+                    reader.GetString(0),
+                    reader.IsDBNull(1) ? null : DateOnly.Parse(reader.GetString(1)),
+                    reader.IsDBNull(2) ? null : reader.GetString(2),
+                    reader.IsDBNull(3) ? null : reader.GetString(3)
+                ));
+            }
+        }
+        return sacraments;
+    }
+
+    private static bool AreIdenticalSacraments(List<(string Type, DateOnly? Date, string? Place, string? Minister)> s1, List<(string Type, DateOnly? Date, string? Place, string? Minister)> s2)
+    {
+        if (s1.Count != s2.Count) return false;
+        for (var i = 0; i < s1.Count; i++)
+        {
+            if (s1[i].Type != s2[i].Type || s1[i].Date != s2[i].Date || s1[i].Place != s2[i].Place || s1[i].Minister != s2[i].Minister)
+                return false;
+        }
+        return true;
+    }
+
+    private static string? IntelligentlyDetectMaidenName(
+        (Guid Id, string Given, string? Middle, string Family, DateOnly? Birth, DateOnly? Baptism, string? PdsId) p1,
+        (Guid Id, string Given, string? Middle, string Family, DateOnly? Birth, DateOnly? Baptism, string? PdsId) p2)
+    {
+        // When merging two records with identical names, birth dates, and baptism dates,
+        // but different family names, intelligently determine if one is a maiden name.
+        //
+        // Strategy:
+        // 1. If family names are different, one might be maiden (pre-marriage) and one married
+        // 2. The older record or one marked as "legacy" is likely maiden
+        // 3. PDS records (modern) are likely married names (women often keep married name)
+        // 4. Capture the one that's not in the surviving record
+        
+        if (p1.Family.Equals(p2.Family, StringComparison.OrdinalIgnoreCase))
+            return null; // Same family name, no maiden name to capture
+
+        // Heuristics to determine which is likely the maiden name:
+        // - If one has PDS ID and the other doesn't, PDS is likely married (keep it), legacy is maiden
+        // - If both have same source, the first alphabetically might be maiden (original name)
+        // - If one is significantly more common as a surname, it's likely the married name
+        
+        if (p1.PdsId is not null && p2.PdsId is null)
+            // p1 is from PDS (modern, likely married), p2 is legacy (likely maiden)
+            return p2.Family;
+        
+        if (p2.PdsId is not null && p1.PdsId is null)
+            // p2 is from PDS (modern, likely married), p1 is legacy (likely maiden)
+            return p1.Family;
+        
+        // Both from same source (both legacy or both PDS) - use alphabetical as fallback
+        // Maiden names were typically recorded first (original records) and may appear first alphabetically
+        // This is weak heuristic, so return neither if ambiguous
+        return null;
+    }
+
+    private static void MergePersonRecord(SqliteConnection connection, SqliteTransaction transaction, Guid keepId, Guid deleteId, string? maidenName = null)
+    {
+        // Move all sacraments from deleteId to keepId
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.Transaction = transaction;
+            cmd.CommandText = "UPDATE Sacraments SET PersonRecordId = @keepId WHERE PersonRecordId = @deleteId";
+            cmd.Parameters.AddWithValue("@keepId", keepId.ToString());
+            cmd.Parameters.AddWithValue("@deleteId", deleteId.ToString());
+            cmd.ExecuteNonQuery();
+        }
+
+        // If a maiden name should be captured, update it (if not already set)
+        if (!string.IsNullOrWhiteSpace(maidenName))
+        {
+            using (var cmd = connection.CreateCommand())
+            {
+                cmd.Transaction = transaction;
+                cmd.CommandText = "UPDATE People SET MaidenName = @maiden WHERE RecordId = @keepId AND MaidenName IS NULL";
+                cmd.Parameters.AddWithValue("@maiden", maidenName);
+                cmd.Parameters.AddWithValue("@keepId", keepId.ToString());
+                cmd.ExecuteNonQuery();
+            }
+        }
+
+        // Delete the duplicate person record
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.Transaction = transaction;
+            cmd.CommandText = "DELETE FROM People WHERE RecordId = @deleteId";
+            cmd.Parameters.AddWithValue("@deleteId", deleteId.ToString());
+            cmd.ExecuteNonQuery();
+        }
     }
 }

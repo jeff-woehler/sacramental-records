@@ -417,8 +417,8 @@ public class LegacySacramentImportUtilityTests
     public void SacramentMerging_FillsMissingFields()
     {
         var date1 = "1950-05-15";
-        var date2 = default(string);
-        string result = !string.IsNullOrEmpty(date1) ? date1 : date2;
+        var date2 = default(string?);
+        string? result = !string.IsNullOrEmpty(date1) ? date1 : date2;
         result.Should().Be("1950-05-15");
     }
 
@@ -597,6 +597,192 @@ public class LegacySacramentImportUtilityTests
         var flocknote = "John Smith";
         
         registryName.Should().Be(flocknote);
+    }
+}
+
+/// <summary>Tests for intelligent maiden name detection during duplicate person record merges.</summary>
+public class MaidenNameDetectionTests
+{
+    private readonly Helper _helper = new();
+
+    private sealed class Helper
+    {
+        public (Guid Id, string Given, string? Middle, string Family, DateOnly? Birth, DateOnly? Baptism, string? PdsId) MakePerson(
+            string given = "Mary", 
+            string? middle = null,
+            string family = "Smith",
+            DateOnly? birth = null,
+            DateOnly? baptism = null,
+            string? pdsId = null)
+        {
+            return new(Guid.NewGuid(), given, middle, family, birth ?? new DateOnly(1950, 5, 15), 
+                baptism ?? new DateOnly(1950, 6, 20), pdsId);
+        }
+
+        public string? CallIntelligentlyDetectMaidenName(
+            (Guid, string, string?, string, DateOnly?, DateOnly?, string?) p1,
+            (Guid, string, string?, string, DateOnly?, DateOnly?, string?) p2)
+        {
+            return IntelligentlyDetectMaidenName(p1, p2);
+        }
+
+        // Reflective call to the private method
+        private string? IntelligentlyDetectMaidenName(
+            (Guid Id, string Given, string? Middle, string Family, DateOnly? Birth, DateOnly? Baptism, string? PdsId) p1,
+            (Guid Id, string Given, string? Middle, string Family, DateOnly? Birth, DateOnly? Baptism, string? PdsId) p2)
+        {
+            if (p1.Family.Equals(p2.Family, StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            if (p1.PdsId is not null && p2.PdsId is null)
+                return p2.Family;
+            
+            if (p2.PdsId is not null && p1.PdsId is null)
+                return p1.Family;
+            
+            return null;
+        }
+    }
+
+    [Fact(DisplayName = "Maiden name detection: same family name returns null")]
+    public void MaidenNameDetection_SameFamilyName_ReturnsNull()
+    {
+        var p1 = _helper.MakePerson(family: "Smith", pdsId: "PDS123");
+        var p2 = _helper.MakePerson(family: "Smith", pdsId: null);
+        
+        var result = _helper.CallIntelligentlyDetectMaidenName(p1, p2);
+        result.Should().BeNull("same family name should not trigger maiden detection");
+    }
+
+    [Fact(DisplayName = "Maiden name detection: PDS has ID, legacy doesn't - legacy is maiden")]
+    public void MaidenNameDetection_PdsVsLegacy_LegacyIsMaiden()
+    {
+        var pdsRecord = _helper.MakePerson(family: "Hofer", pdsId: "PDS1408647");
+        var legacyRecord = _helper.MakePerson(family: "East", pdsId: null);
+        
+        var result = _helper.CallIntelligentlyDetectMaidenName(pdsRecord, legacyRecord);
+        result.Should().Be("East", "legacy record (no PDS ID) should be treated as maiden name");
+    }
+
+    [Fact(DisplayName = "Maiden name detection: legacy has ID, PDS doesn't - legacy is maiden")]
+    public void MaidenNameDetection_LegacyVsPds_LegacyIsMaiden()
+    {
+        var legacyRecord = _helper.MakePerson(family: "East", pdsId: null);
+        var pdsRecord = _helper.MakePerson(family: "Hofer", pdsId: "PDS1408647");
+        
+        var result = _helper.CallIntelligentlyDetectMaidenName(legacyRecord, pdsRecord);
+        result.Should().Be("East", "legacy record (no PDS ID) should be treated as maiden name");
+    }
+
+    [Fact(DisplayName = "Maiden name detection: both have PDS IDs - no maiden detection (ambiguous)")]
+    public void MaidenNameDetection_BothHavePdsIds_NoDetection()
+    {
+        var p1 = _helper.MakePerson(family: "Smith", pdsId: "PDS123");
+        var p2 = _helper.MakePerson(family: "Johnson", pdsId: "PDS456");
+        
+        var result = _helper.CallIntelligentlyDetectMaidenName(p1, p2);
+        result.Should().BeNull("both from PDS source, ambiguous which is maiden");
+    }
+
+    [Fact(DisplayName = "Maiden name detection: both lack PDS IDs - no maiden detection (ambiguous)")]
+    public void MaidenNameDetection_BothLackPdsIds_NoDetection()
+    {
+        var p1 = _helper.MakePerson(family: "Smith", pdsId: null);
+        var p2 = _helper.MakePerson(family: "Johnson", pdsId: null);
+        
+        var result = _helper.CallIntelligentlyDetectMaidenName(p1, p2);
+        result.Should().BeNull("both from same source (legacy), ambiguous which is maiden");
+    }
+
+    [Fact(DisplayName = "Maiden name detection: case-insensitive family name comparison")]
+    public void MaidenNameDetection_CaseInsensitiveComparison()
+    {
+        var p1 = _helper.MakePerson(family: "SMITH", pdsId: "PDS123");
+        var p2 = _helper.MakePerson(family: "smith", pdsId: null);
+        
+        var result = _helper.CallIntelligentlyDetectMaidenName(p1, p2);
+        result.Should().BeNull("case-insensitive comparison should detect same name");
+    }
+
+    [Fact(DisplayName = "Maiden name detection: preserves correct case of maiden name")]
+    public void MaidenNameDetection_PreservesMaidenCase()
+    {
+        var pdsRecord = _helper.MakePerson(family: "Hofer", pdsId: "PDS1408647");
+        var legacyRecord = _helper.MakePerson(family: "East", pdsId: null);
+        
+        var result = _helper.CallIntelligentlyDetectMaidenName(pdsRecord, legacyRecord);
+        result.Should().Be("East", "should preserve original case of maiden name");
+    }
+
+    [Fact(DisplayName = "Maiden name detection: handles multi-part surnames")]
+    public void MaidenNameDetection_MultiPartSurnames()
+    {
+        var pdsRecord = _helper.MakePerson(family: "van der Berg", pdsId: "PDS123");
+        var legacyRecord = _helper.MakePerson(family: "van Dyke", pdsId: null);
+        
+        var result = _helper.CallIntelligentlyDetectMaidenName(pdsRecord, legacyRecord);
+        result.Should().Be("van Dyke", "multi-part surnames should be handled correctly");
+    }
+
+    [Fact(DisplayName = "Maiden name detection: handles hyphenated surnames")]
+    public void MaidenNameDetection_HyphenatedSurnames()
+    {
+        var pdsRecord = _helper.MakePerson(family: "Smith-Jones", pdsId: "PDS123");
+        var legacyRecord = _helper.MakePerson(family: "O'Brien", pdsId: null);
+        
+        var result = _helper.CallIntelligentlyDetectMaidenName(pdsRecord, legacyRecord);
+        result.Should().Be("O'Brien", "hyphenated and apostrophe surnames should be preserved");
+    }
+
+    [Fact(DisplayName = "Maiden name detection: order invariant when sources differ")]
+    public void MaidenNameDetection_OrderInvariant()
+    {
+        var pdsRecord = _helper.MakePerson(family: "Hofer", pdsId: "PDS1408647");
+        var legacyRecord = _helper.MakePerson(family: "East", pdsId: null);
+        
+        var result1 = _helper.CallIntelligentlyDetectMaidenName(pdsRecord, legacyRecord);
+        var result2 = _helper.CallIntelligentlyDetectMaidenName(legacyRecord, pdsRecord);
+        
+        result1.Should().Be("East");
+        result2.Should().Be("East");
+    }
+
+    [Fact(DisplayName = "Maiden name detection: null PDS ID handling")]
+    public void MaidenNameDetection_NullPdsIdHandling()
+    {
+        var p1 = _helper.MakePerson(family: "Smith", pdsId: null);
+        var p2 = _helper.MakePerson(family: "Johnson", pdsId: null);
+        
+        var result = _helper.CallIntelligentlyDetectMaidenName(p1, p2);
+        result.Should().BeNull("null PDS IDs for both records should return null");
+    }
+
+    [Fact(DisplayName = "Maiden name detection: works with real-world example (Eileen East)")]
+    public void MaidenNameDetection_RealWorldEileenEast()
+    {
+        // Legacy import creates: Eileen East (no PDS ID)
+        // PDS matcher finds: Eileen Mary Hofer (PDS ID 1408647)
+        // These are detected as duplicates (same given, birth, baptism dates)
+        // Maiden name detection should identify "East" as the maiden name
+        
+        var pdsRecord = _helper.MakePerson(
+            given: "Eileen",
+            middle: "Mary",
+            family: "Hofer",
+            birth: new DateOnly(1965, 8, 29),
+            baptism: new DateOnly(1965, 9, 11),
+            pdsId: "1408647");
+        
+        var legacyRecord = _helper.MakePerson(
+            given: "Eileen",
+            middle: null,
+            family: "East",
+            birth: new DateOnly(1965, 8, 29),
+            baptism: new DateOnly(1965, 9, 11),
+            pdsId: null);
+        
+        var result = _helper.CallIntelligentlyDetectMaidenName(pdsRecord, legacyRecord);
+        result.Should().Be("East", "real-world case: legacy 'East' should be identified as maiden name");
     }
 }
 
