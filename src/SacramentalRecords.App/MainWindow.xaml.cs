@@ -430,32 +430,35 @@ public partial class MainWindow : Window
             var person1Sacraments = await _registry.GetSacramentsAsync(person1.RecordId);
             var person2Sacraments = await _registry.GetSacramentsAsync(person2.RecordId);
 
-            var mergedPerson = MergeService.DetectConflicts(person1, person2);
-            
-            if (mergedPerson.HasConflicts)
+            var plan = MergeService.CreatePlan(person1, person2, person1Sacraments, person2Sacraments);
+            MergeOutcome outcome;
+            if (plan.RequiresReview)
             {
-                var conflictWindow = new MergeConflictWindow(person1, person2, mergedPerson) { Owner = this };
-                if (conflictWindow.ShowDialog() != true) return;
-                mergedPerson = conflictWindow.GetMergedPerson();
+                var conflictWindow = new MergeConflictWindow(plan) { Owner = this };
+                if (conflictWindow.ShowDialog() != true || conflictWindow.Outcome is null) return;
+                outcome = conflictWindow.Outcome;
+            }
+            else
+            {
+                outcome = MergeService.Resolve(plan);
             }
 
             StatusText.Text = "Saving merged record...";
-            await _registry.SavePersonAsync(mergedPerson.Person, person1.UpdatedUtc, CancellationToken.None);
-            
-            StatusText.Text = "Reassigning sacrament records...";
-            foreach (var sacrament in person2Sacraments)
-            {
-                var updatedSacrament = sacrament with { PersonRecordId = mergedPerson.Person.RecordId, UpdatedUtc = DateTimeOffset.UtcNow };
-                await _registry.SaveSacramentAsync(updatedSacrament, sacrament.UpdatedUtc, CancellationToken.None);
-            }
+            await _registry.SavePersonAsync(outcome.Person, person1.UpdatedUtc, CancellationToken.None);
 
-            await _registry.DeletePersonAsync(mergedPerson.OtherRecordId, CancellationToken.None);
-            
+            StatusText.Text = "Merging sacrament records...";
+            foreach (var id in outcome.SacramentIdsToDelete)
+                await _registry.DeleteSacramentAsync(id, CancellationToken.None);
+            foreach (var sacrament in outcome.SacramentsToSave)
+                await _registry.SaveSacramentAsync(sacrament, sacrament.UpdatedUtc, CancellationToken.None);
+
+            await _registry.DeletePersonAsync(outcome.DeletedPersonId, CancellationToken.None);
+
             PeopleGrid.SelectedItems.Clear();
             MergeButton.IsEnabled = false;
-            var sacramentCount = person2Sacraments.Count;
-            var message = $"Records merged successfully ({sacramentCount} sacrament record{(sacramentCount != 1 ? "s" : "")} reassigned).";
-            StatusText.Text = message;
+            var updated = outcome.SacramentsToSave.Count;
+            var removed = outcome.SacramentIdsToDelete.Count;
+            StatusText.Text = $"Records merged successfully ({updated} sacrament record{(updated != 1 ? "s" : "")} moved/updated, {removed} duplicate{(removed != 1 ? "s" : "")} removed).";
             await RefreshPeopleAsync();
         }
         catch (Exception ex)

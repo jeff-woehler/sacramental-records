@@ -1,204 +1,182 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using SacramentalRecords.Domain;
 
 namespace SacramentalRecords.App;
 
 public partial class MergeConflictWindow : Window
 {
-    private readonly Person _person1;
-    private readonly Person _person2;
-    private readonly MergeResult _mergeResult;
-    private readonly Dictionary<string, RadioButton> _selectedChoices = new();
+    private readonly MergePlan _plan;
+    private readonly Dictionary<string, int> _personChoices = new();
+    private readonly Dictionary<int, Dictionary<string, int>> _sacramentChoices = new();
 
-    public MergeConflictWindow(Person person1, Person person2, MergeResult mergeResult)
+    public MergeOutcome? Outcome { get; private set; }
+
+    public MergeConflictWindow(MergePlan plan)
     {
         InitializeComponent();
-        _person1 = person1;
-        _person2 = person2;
-        _mergeResult = mergeResult;
-        BuildConflictUI();
+        _plan = plan;
+        LegendText.Text = $"Person 1: {Describe(plan.Person1)} — kept.    Person 2: {Describe(plan.Person2)} — removed after merge.";
+        BuildPersonSection();
+        BuildSacramentSection();
     }
 
-    private void BuildConflictUI()
+    private Brush Res(string key) => (Brush)FindResource(key);
+
+    private static string Describe(Person p)
     {
-        foreach (var conflict in _mergeResult.Conflicts)
+        var name = string.Join(" ", new[] { p.GivenName, p.MiddleName, p.FamilyName }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        var parts = new List<string> { name, p.Status.Replace('_', ' ') };
+        if (!string.IsNullOrWhiteSpace(p.PdsMemberId)) parts.Add($"PDS {p.PdsMemberId}");
+        return string.Join(" · ", parts);
+    }
+
+    private void BuildPersonSection()
+    {
+        AddSectionHeader("PERSON", first: true);
+        if (_plan.PersonConflicts.Count == 0)
         {
-            var fieldName = conflict.Key;
-            var (leftValue, rightValue) = conflict.Value;
+            ConflictsPanel.Children.Add(Note("No differences between the person records.", new Thickness(4, 4, 0, 0)));
+            return;
+        }
 
-            var container = new Border
+        ConflictsPanel.Children.Add(BuildTable(["Person 1", "Person 2"], _plan.PersonConflicts, "P", _personChoices));
+    }
+
+    private void BuildSacramentSection()
+    {
+        AddSectionHeader("SACRAMENTS", first: false);
+        if (_plan.SacramentGroups.Count == 0)
+        {
+            ConflictsPanel.Children.Add(Note("Neither person has sacrament records.", new Thickness(4, 4, 0, 0)));
+            return;
+        }
+
+        for (var i = 0; i < _plan.SacramentGroups.Count; i++)
+        {
+            var group = _plan.SacramentGroups[i];
+            var body = new StackPanel();
+
+            var title = new TextBlock { FontSize = 14, Margin = new Thickness(0, 0, 0, 2) };
+            title.Inlines.Add(new System.Windows.Documents.Run(EntryTypeCatalog.Display(group.SacramentType)) { FontWeight = FontWeights.Bold });
+            var date = group.Candidates.Select(c => c.Record.SacramentDate).FirstOrDefault(d => d is not null);
+            title.Inlines.Add(new System.Windows.Documents.Run($"  {FormatValue(date)}") { Foreground = Res("MutedBrush") });
+            title.Inlines.Add(new System.Windows.Documents.Run($"  —  {GroupSummary(group)}") { Foreground = Res("MutedBrush"), FontSize = 12 });
+            body.Children.Add(title);
+
+            if (group.Conflicts.Count > 0)
             {
-                Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(248, 241, 231)),
-                BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(217, 204, 185)),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(16),
-                Margin = new Thickness(0, 0, 0, 12)
-            };
-
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-            var fieldLabel = new TextBlock
-            {
-                Text = fieldName,
-                FontWeight = FontWeights.Bold,
-                FontSize = 14,
-                Margin = new Thickness(0, 0, 0, 12)
-            };
-            Grid.SetColumnSpan(fieldLabel, 3);
-            Grid.SetRow(fieldLabel, 0);
-            grid.Children.Add(fieldLabel);
-
-            // Left side container with radio button and content
-            var leftContainer = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Margin = new Thickness(0, 0, 0, 0)
-            };
-
-            var leftRadio = new RadioButton
-            {
-                Name = $"Radio_Left_{fieldName}",
-                GroupName = fieldName,
-                VerticalAlignment = VerticalAlignment.Top,
-                Margin = new Thickness(0, 2, 8, 0),
-                MinWidth = 20
-            };
-
-            var leftContent = new TextBox
-            {
-                Text = FormatValue(leftValue),
-                IsReadOnly = true,
-                BorderThickness = new Thickness(0),
-                Background = System.Windows.Media.Brushes.Transparent,
-                Foreground = System.Windows.Media.Brushes.Black,
-                TextWrapping = TextWrapping.Wrap,
-                VerticalAlignment = VerticalAlignment.Top,
-                Padding = new Thickness(0),
-                Margin = new Thickness(0)
-            };
-
-            leftContainer.Children.Add(leftRadio);
-            leftContainer.Children.Add(leftContent);
-
-            Grid.SetColumn(leftContainer, 0);
-            Grid.SetRow(leftContainer, 1);
-            grid.Children.Add(leftContainer);
-
-            var vsLabel = new TextBlock
-            {
-                Text = "vs.",
-                Foreground = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(101, 113, 116)),
-                TextAlignment = TextAlignment.Center,
-                Margin = new Thickness(12, 0, 12, 0)
-            };
-            Grid.SetColumn(vsLabel, 1);
-            Grid.SetRow(vsLabel, 1);
-            Grid.SetRowSpan(vsLabel, 2);
-            grid.Children.Add(vsLabel);
-
-            // Right side container with radio button and content
-            var rightContainer = new StackPanel
-            {
-                Orientation = Orientation.Horizontal,
-                Margin = new Thickness(0, 0, 0, 0)
-            };
-
-            var rightRadio = new RadioButton
-            {
-                Name = $"Radio_Right_{fieldName}",
-                GroupName = fieldName,
-                VerticalAlignment = VerticalAlignment.Top,
-                Margin = new Thickness(0, 2, 8, 0),
-                MinWidth = 20
-            };
-
-            var rightContent = new TextBox
-            {
-                Text = FormatValue(rightValue),
-                IsReadOnly = true,
-                BorderThickness = new Thickness(0),
-                Background = System.Windows.Media.Brushes.Transparent,
-                Foreground = System.Windows.Media.Brushes.Black,
-                TextWrapping = TextWrapping.Wrap,
-                VerticalAlignment = VerticalAlignment.Top,
-                Padding = new Thickness(0),
-                Margin = new Thickness(0)
-            };
-
-            rightContainer.Children.Add(rightRadio);
-            rightContainer.Children.Add(rightContent);
-
-            Grid.SetColumn(rightContainer, 2);
-            Grid.SetRow(rightContainer, 1);
-            grid.Children.Add(rightContainer);
-
-            container.Child = grid;
-            ConflictsPanel.Children.Add(container);
-
-            // Determine which radio button should be selected by default
-            // Prefer non-empty values over empty ones
-            bool leftIsEmpty = IsValueEmpty(leftValue);
-            bool rightIsEmpty = IsValueEmpty(rightValue);
-
-            RadioButton defaultSelection;
-            if (leftIsEmpty && !rightIsEmpty)
-            {
-                defaultSelection = rightRadio;
-                rightRadio.IsChecked = true;
-            }
-            else if (rightIsEmpty && !leftIsEmpty)
-            {
-                defaultSelection = leftRadio;
-                leftRadio.IsChecked = true;
-            }
-            else
-            {
-                // Both empty or both non-empty: default to left
-                defaultSelection = leftRadio;
-                leftRadio.IsChecked = true;
+                var choices = new Dictionary<string, int>();
+                _sacramentChoices[i] = choices;
+                body.Children.Add(BuildTable(group.CandidateLabels, group.Conflicts, $"S{i}", choices));
             }
 
-            _selectedChoices[fieldName] = defaultSelection;
-            leftRadio.Checked += (s, e) => _selectedChoices[fieldName] = leftRadio;
-            rightRadio.Checked += (s, e) => _selectedChoices[fieldName] = rightRadio;
+            ConflictsPanel.Children.Add(new Border
+            {
+                Background = Res("SurfaceBrush"),
+                BorderBrush = Res("LineBrush"),
+                BorderThickness = new Thickness(4, 1, 1, 1),
+                CornerRadius = new CornerRadius(3),
+                Padding = new Thickness(8, 5, 8, 5),
+                Margin = new Thickness(0, 6, 0, 0),
+                Child = body
+            });
         }
     }
 
-    private static bool IsValueEmpty(object? value)
+    private static string GroupSummary(SacramentMergeGroup group)
     {
-        if (value is null)
-            return true;
-        if (value is string str)
-            return string.IsNullOrWhiteSpace(str);
-        return false;
+        if (group.Candidates.Count == 1)
+            return group.Survivor.PersonIndex == 0 ? "Person 1 only, kept as is" : "Person 2 only, moved to merged person";
+        var combined = $"{group.Candidates.Count} records combined into one";
+        return group.Conflicts.Count == 0 ? $"{combined} (identical)" : $"{combined}; choose the value to keep";
     }
 
-    private static string FormatValue(object? value)
+    private Grid BuildTable(IReadOnlyList<string> columnLabels, IReadOnlyList<FieldConflict> conflicts, string groupPrefix, Dictionary<string, int> choices)
     {
-        if (value is null)
-            return "(empty)";
-        return value.ToString() ?? "(empty)";
-    }
+        var grid = new Grid { Margin = new Thickness(0, 2, 0, 0) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+        foreach (var _ in columnLabels)
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-    public MergeResult GetMergedPerson()
-    {
-        var choices = new Dictionary<string, string>();
-        foreach (var kvp in _selectedChoices)
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        for (var c = 0; c < columnLabels.Count; c++)
         {
-            choices[kvp.Key] = kvp.Value.Name.Contains("Left") ? "left" : "right";
+            var header = new TextBlock { Text = columnLabels[c], FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Res("AccentBrush"), Margin = new Thickness(20, 0, 8, 2) };
+            Grid.SetColumn(header, c + 1);
+            grid.Children.Add(header);
         }
 
-        var resolvedPerson = MergeService.ResolveMerge(_person1, _person2, choices);
-        return new MergeResult(resolvedPerson, _person2.RecordId) { HasConflicts = false };
+        for (var r = 0; r < conflicts.Count; r++)
+        {
+            var conflict = conflicts[r];
+            var row = r + 1;
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            var rowLine = new Border { BorderBrush = Res("LineBrush"), BorderThickness = new Thickness(0, 1, 0, 0), Background = r % 2 == 0 ? Brushes.Transparent : Res("SurfaceMutedBrush") };
+            Grid.SetRow(rowLine, row);
+            Grid.SetColumnSpan(rowLine, columnLabels.Count + 1);
+            grid.Children.Add(rowLine);
+
+            var label = new TextBlock { Text = conflict.Label, FontSize = 13, FontWeight = FontWeights.SemiBold, Margin = new Thickness(4, 3, 8, 3), VerticalAlignment = VerticalAlignment.Top };
+            Grid.SetRow(label, row);
+            grid.Children.Add(label);
+
+            choices[conflict.FieldName] = conflict.DefaultIndex;
+            for (var c = 0; c < conflict.Values.Count; c++)
+            {
+                var index = c;
+                var value = conflict.Values[c];
+                var text = new TextBlock { Text = FormatValue(value), FontSize = 13, TextWrapping = TextWrapping.Wrap };
+                if (MergeService.IsEmpty(value))
+                {
+                    text.Foreground = Res("MutedBrush");
+                    text.FontStyle = FontStyles.Italic;
+                }
+
+                var radio = new RadioButton
+                {
+                    GroupName = $"{groupPrefix}_{conflict.FieldName}",
+                    Content = text,
+                    IsChecked = index == conflict.DefaultIndex,
+                    VerticalContentAlignment = VerticalAlignment.Top,
+                    Margin = new Thickness(0, 3, 8, 3),
+                    ToolTip = FormatValue(value)
+                };
+                radio.Checked += (_, _) => choices[conflict.FieldName] = index;
+                Grid.SetRow(radio, row);
+                Grid.SetColumn(radio, c + 1);
+                grid.Children.Add(radio);
+            }
+        }
+
+        return grid;
     }
+
+    private void AddSectionHeader(string text, bool first)
+    {
+        ConflictsPanel.Children.Add(new Border
+        {
+            Background = Res("AccentBrush"),
+            CornerRadius = new CornerRadius(3),
+            Padding = new Thickness(8, 3, 8, 3),
+            Margin = new Thickness(0, first ? 0 : 14, 0, 2),
+            Child = new TextBlock { Text = text, FontSize = 12, FontWeight = FontWeights.Bold, Foreground = Brushes.White }
+        });
+    }
+
+    private TextBlock Note(string text, Thickness margin) =>
+        new() { Text = text, FontSize = 12, Foreground = Res("MutedBrush"), Margin = margin };
+
+    private static string FormatValue(object? value) => value switch
+    {
+        null => "(empty)",
+        string s when string.IsNullOrWhiteSpace(s) => "(empty)",
+        DateOnly d => d.ToString("yyyy-MM-dd"),
+        bool b => b ? "Yes" : "No",
+        _ => value.ToString() ?? "(empty)"
+    };
 
     private void Cancel_Click(object sender, RoutedEventArgs e)
     {
@@ -208,6 +186,8 @@ public partial class MergeConflictWindow : Window
 
     private void Merge_Click(object sender, RoutedEventArgs e)
     {
+        var sacramentChoices = _sacramentChoices.ToDictionary(kvp => kvp.Key, kvp => (IReadOnlyDictionary<string, int>)kvp.Value);
+        Outcome = MergeService.Resolve(_plan, _personChoices, sacramentChoices);
         DialogResult = true;
         Close();
     }
