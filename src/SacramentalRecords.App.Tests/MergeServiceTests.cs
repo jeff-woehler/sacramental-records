@@ -4,7 +4,7 @@ namespace SacramentalRecords.App.Tests;
 
 public class MergeServiceTests
 {
-    [Fact]
+    [Fact(DisplayName = "Person type exists")]
     public void Person_TypeExists()
     {
         // Test that core domain types are accessible
@@ -12,7 +12,7 @@ public class MergeServiceTests
         personType.Should().NotBeNull();
     }
 
-    [Fact]
+    [Fact(DisplayName = "Sacrament record type exists")]
     public void SacramentRecord_TypeExists()
     {
         // Demonstrates that domain model types are available for testing
@@ -20,7 +20,7 @@ public class MergeServiceTests
         sacramentType.Should().NotBeNull();
     }
 
-    [Fact]
+    [Fact(DisplayName = "Person can be created with required properties")]
     public void Person_CanBeCreatedWithRequiredProperties()
     {
         // Verify Person record can be created
@@ -53,7 +53,7 @@ public class MergeServiceTests
         new(Guid.NewGuid(), owner.RecordId, type, date, null, place, minister, null, null, null, null, false,
             null, null, null, null, null, null, null, DateTimeOffset.UtcNow);
 
-    [Theory]
+    [Theory(DisplayName = "Merged status defaults to active member, otherwise keeps the left value")]
     [InlineData("historical", "active_member", 1)]
     [InlineData("active_member", "historical", 0)]
     [InlineData("historical", "deceased", 0)]
@@ -66,7 +66,7 @@ public class MergeServiceTests
         MergeService.Resolve(plan).Person.Status.Should().Be(expectedIndex == 0 ? left : right);
     }
 
-    [Fact]
+    [Fact(DisplayName = "Sacraments only on person 2 are moved even without conflicts")]
     public void Person2OnlySacraments_AreMovedEvenWithoutConflicts()
     {
         var p1 = NewPerson();
@@ -83,7 +83,7 @@ public class MergeServiceTests
         outcome.DeletedPersonId.Should().Be(p2.RecordId);
     }
 
-    [Fact]
+    [Fact(DisplayName = "Same type and date keeps person 1's record and deletes the duplicate")]
     public void SameTypeAndDate_KeepsPerson1RecordAndDeletesDuplicate()
     {
         var p1 = NewPerson();
@@ -98,7 +98,7 @@ public class MergeServiceTests
         outcome.SacramentIdsToDelete.Should().Equal(b2.RecordId);
     }
 
-    [Fact]
+    [Fact(DisplayName = "Missing date dedups on type only and defaults to the known date")]
     public void MissingDate_DedupsOnTypeOnly_AndDefaultsToKnownDate()
     {
         var p1 = NewPerson();
@@ -115,7 +115,7 @@ public class MergeServiceTests
         outcome.SacramentIdsToDelete.Should().Equal(dated.RecordId);
     }
 
-    [Fact]
+    [Fact(DisplayName = "Different dates with the same type are kept separately")]
     public void DifferentDates_SameType_AreKeptSeparately()
     {
         var p1 = NewPerson();
@@ -131,7 +131,7 @@ public class MergeServiceTests
         outcome.SacramentsToSave.Should().ContainSingle().Which.RecordId.Should().Be(m2.RecordId);
     }
 
-    [Fact]
+    [Fact(DisplayName = "Field-level choices are applied to the surviving record")]
     public void FieldLevelChoice_AppliesChosenValuesToSurvivingRecord()
     {
         var p1 = NewPerson();
@@ -156,7 +156,7 @@ public class MergeServiceTests
         saved.Minister.Should().Be(b1.Minister);
     }
 
-    [Fact]
+    [Fact(DisplayName = "Person-level baptism is offered as a candidate but never creates a record")]
     public void PersonFieldBaptism_IsOfferedAsCandidate_ButNeverCreatesARecord()
     {
         var date = new DateOnly(1965, 8, 29);
@@ -176,7 +176,7 @@ public class MergeServiceTests
         onlyPersonFields.SacramentGroups.Should().BeEmpty();
     }
 
-    [Fact]
+    [Fact(DisplayName = "Existing duplicates within person 1 are consolidated")]
     public void ExistingDuplicatesWithinPerson1_AreConsolidated()
     {
         var p1 = NewPerson();

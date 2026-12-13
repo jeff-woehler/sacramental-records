@@ -44,7 +44,7 @@ public sealed class SampleDataFixture : IAsyncLifetime
 
 public class MergeSampleDataTests(SampleDataFixture data) : IClassFixture<SampleDataFixture>
 {
-    [SampleDataFact]
+    [SampleDataFact(DisplayName = "Sample data: Eileen East merge shows person 2's baptism and leaves no duplicates")]
     public void EileenEast_MergeShowsPerson2BaptismAndLeavesNoDuplicates()
     {
         var eileens = data.People.Where(p => p.GivenName == "Eileen" && p.FamilyName == "East").ToList();
@@ -71,7 +71,7 @@ public class MergeSampleDataTests(SampleDataFixture data) : IClassFixture<Sample
     /// Merges at least 10% of all same-name person pairs in the sample package (every 10th pair, deterministic order)
     /// and checks that no sacrament is lost, nothing is invented, and no duplicates remain.
     /// </summary>
-    [SampleDataFact]
+    [SampleDataFact(DisplayName = "Sample data: merging a 10% sample of same-name pairs loses nothing and leaves no duplicates")]
     public void SameNamePairs_TenPercentSample_MergeWithoutLossOrDuplicates()
     {
         var pairs = data.People

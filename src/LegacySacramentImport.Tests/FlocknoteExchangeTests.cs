@@ -4,7 +4,7 @@ namespace LegacySacramentImport.Tests;
 
 public class ProgramStructureTests
 {
-    [Fact]
+    [Fact(DisplayName = "Domain and application assemblies can be referenced")]
     public void SacramentalRecordsAssemblies_CanBeReferenced()
     {
         var domainAssembly = typeof(Person).Assembly;
@@ -13,7 +13,7 @@ public class ProgramStructureTests
         domainAssembly.GetName().Name.Should().Be("SacramentalRecords.Domain");
     }
 
-    [Fact]
+    [Fact(DisplayName = "Person has the required properties")]
     public void Person_HasRequiredProperties()
     {
         var personType = typeof(Person);
@@ -24,7 +24,7 @@ public class ProgramStructureTests
         properties.Should().Contain(p => p.Name == "RecordId");
     }
 
-    [Theory]
+    [Theory(DisplayName = "Excel file extensions are documented")]
     [InlineData(".xlsx")]
     [InlineData(".xlsm")]
     public void ExcelFileExtensions_AreDocumented(string extension)

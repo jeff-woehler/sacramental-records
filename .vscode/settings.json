@@ -1,0 +1,5 @@
+{
+  "workbench.editorAssociations": {
+    "**/test-results/test-report-*.md": "vscode.markdown.preview.editor"
+  }
+}

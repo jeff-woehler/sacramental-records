@@ -36,7 +36,7 @@ public class LocalWorkbookStoreSearchTests
         );
     }
 
-    [Theory]
+    [Theory(DisplayName = "Name search matches valid name combinations")]
     [InlineData("John", "John", "", "Smith")]
     [InlineData("Smith", "", "", "Smith")]
     [InlineData("John Smith", "John", "", "Smith")]
@@ -51,7 +51,7 @@ public class LocalWorkbookStoreSearchTests
         Assert.True(MatchesNameSearch(person, search));
     }
 
-    [Theory]
+    [Theory(DisplayName = "Name search rejects non-matching terms")]
     [InlineData("Jane", "John", "", "Smith")]
     [InlineData("Jones", "", "", "Smith")]
     [InlineData("Jane Smith", "John", "", "Smith")]
@@ -62,7 +62,7 @@ public class LocalWorkbookStoreSearchTests
         Assert.False(MatchesNameSearch(person, search));
     }
 
-    [Fact]
+    [Fact(DisplayName = "Empty name search matches everyone")]
     public void MatchesNameSearch_WithEmptySearch_ReturnsTrue()
     {
         var person = CreatePerson("John", "James", "Smith");
@@ -70,7 +70,7 @@ public class LocalWorkbookStoreSearchTests
         Assert.True(MatchesNameSearch(person, "   "));
     }
 
-    [Fact]
+    [Fact(DisplayName = "Name search still matches when name parts are whitespace only")]
     public void MatchesNameSearch_WithWhitespaceOnlyNames_StillMatches()
     {
         var person = CreatePerson("John", null, "Smith");

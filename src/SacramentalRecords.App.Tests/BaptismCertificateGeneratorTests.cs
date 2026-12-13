@@ -4,7 +4,7 @@ namespace SacramentalRecords.App.Tests;
 
 public class StatusDisplayConverterTests
 {
-    [Theory]
+    [Theory(DisplayName = "Person status can be assigned")]
     [InlineData("Active")]
     [InlineData("Inactive")]
     public void PersonStatus_CanBeAssigned(string status)
@@ -14,7 +14,7 @@ public class StatusDisplayConverterTests
         status.Length.Should().BeGreaterThan(0);
     }
 
-    [Fact]
+    [Fact(DisplayName = "Person has a status property")]
     public void Person_HasStatusProperty()
     {
         // Verify the Person domain model has a Status property
@@ -22,7 +22,7 @@ public class StatusDisplayConverterTests
         statusProperty.Should().NotBeNull();
     }
 
-    [Fact]
+    [Fact(DisplayName = "PartialDate type exists")]
     public void PartialDateOnly_TypeExists()
     {
         // Confirm domain types are accessible

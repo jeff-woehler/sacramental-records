@@ -4,7 +4,7 @@ namespace LegacySacramentImport.Tests;
 
 public class MaidenNamesTests
 {
-    [Fact]
+    [Fact(DisplayName = "Domain assembly is accessible from the maiden-name tests")]
     public void SacramentalRecordsDomain_IsAccessible()
     {
         var personType = typeof(Person);
@@ -12,7 +12,7 @@ public class MaidenNamesTests
         personType.GetProperty("MaidenName").Should().NotBeNull();
     }
 
-    [Theory]
+    [Theory(DisplayName = "Maiden names can be parsed")]
     [InlineData("Smith")]
     [InlineData("Johnson")]
     [InlineData("O'Brien")]
@@ -22,7 +22,7 @@ public class MaidenNamesTests
         maidenName.Length.Should().BeGreaterThan(0);
     }
 
-    [Fact]
+    [Fact(DisplayName = "Person maiden name property is a string")]
     public void Person_MaidenNameProperty_IsString()
     {
         var propertyType = typeof(Person).GetProperty("MaidenName");
