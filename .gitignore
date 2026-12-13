@@ -9,6 +9,9 @@
 
 /scripts/token.txt
 
+# Test results
+test-results/
+
 # Parish data and local files must never be committed
 sample-data/
 snips/

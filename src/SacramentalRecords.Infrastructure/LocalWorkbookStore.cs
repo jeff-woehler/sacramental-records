@@ -20,12 +20,18 @@ public sealed class LocalWorkbookStore(LocalWorkbookOptions options) : IRegistry
             var headers = Headers(sheet);
             return Rows(sheet, headers)
                 .Select(row => ToPerson(row, headers))
-                .Where(person => string.IsNullOrWhiteSpace(search) ||
-                    ($"{person.GivenName} {person.MiddleName} {person.FamilyName} {person.MaidenName} {person.PdsMemberId} {person.FlocknoteId}")
-                    .Contains(search, StringComparison.OrdinalIgnoreCase))
+                .Where(person => string.IsNullOrWhiteSpace(search) || MatchesNameSearch(person, search))
                 .ToList();
         }
         finally { FileLock.Release(); }
+    }
+
+    private static bool MatchesNameSearch(Person person, string search)
+    {
+        // Every word typed must appear somewhere in the name/ID text, so "First Last" matches people with a middle name.
+        var fullText = $"{person.GivenName} {person.MiddleName} {person.FamilyName} {person.MaidenName} {person.PdsMemberId} {person.FlocknoteId}";
+        return search.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+            .All(term => fullText.Contains(term, StringComparison.OrdinalIgnoreCase));
     }
 
     public async Task<Person?> GetPersonAsync(Guid recordId, CancellationToken cancellationToken)
