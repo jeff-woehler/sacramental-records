@@ -601,15 +601,7 @@ internal static partial class Program
         reader.Close();
 
         // Determine which fields can be filled from Flocknote
-        var fills = new List<string>();
-        foreach (var field in existing.Keys)
-        {
-            var incomingValue = sac.Fields.GetValueOrDefault(field);
-            if (incomingValue is not null && existing[field] is null)
-            {
-                fills.Add(field);
-            }
-        }
+        var fills = SacramentMergeLogic.DetermineFieldsToFill(existing, sac.Fields);
 
         if (fills.Count == 0) return "skipped-duplicate";
 

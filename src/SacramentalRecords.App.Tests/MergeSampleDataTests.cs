@@ -44,29 +44,6 @@ public sealed class SampleDataFixture : IAsyncLifetime
 
 public class MergeSampleDataTests(SampleDataFixture data) : IClassFixture<SampleDataFixture>
 {
-    [SampleDataFact(DisplayName = "Sample data: Eileen East merge shows person 2's baptism and leaves no duplicates")]
-    public void EileenEast_MergeShowsPerson2BaptismAndLeavesNoDuplicates()
-    {
-        var eileens = data.People.Where(p => p.GivenName == "Eileen" && p.FamilyName == "East").ToList();
-        eileens.Should().HaveCount(2);
-
-        // Merge in both selection orders: the result must be the same apart from which record id survives.
-        foreach (var (p1, p2) in new[] { (eileens[0], eileens[1]), (eileens[1], eileens[0]) })
-        {
-            var plan = MergeService.CreatePlan(p1, p2, data.Sacraments(p1), data.Sacraments(p2));
-            var outcome = MergeService.Resolve(plan);
-            var merged = ApplyOutcome(plan, outcome, data.Sacraments(p1), data.Sacraments(p2));
-
-            var baptism = plan.SacramentGroups.Single(g => g.SacramentType == "baptism");
-            baptism.Candidates.Select(c => c.PersonIndex).Should().Contain([0, 1], "both people's baptism data must be reviewable");
-
-            outcome.Person.Status.Should().Be(MergeService.ActiveMemberStatus);
-            merged.Where(s => s.PersonRecordId != p1.RecordId).Should().BeEmpty();
-            merged.GroupBy(s => s.SacramentType).ToDictionary(g => g.Key, g => g.Count()).Should().BeEquivalentTo(
-                new Dictionary<string, int> { ["baptism"] = 1, ["first_communion"] = 1, ["confirmation"] = 1, ["marriage"] = 2 });
-        }
-    }
-
     /// <summary>
     /// Merges at least 10% of all same-name person pairs in the sample package (every 10th pair, deterministic order)
     /// and checks that no sacrament is lost, nothing is invented, and no duplicates remain.

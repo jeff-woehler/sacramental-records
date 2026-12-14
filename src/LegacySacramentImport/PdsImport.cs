@@ -166,7 +166,7 @@ internal static partial class Program
         }
 
         var cleared = ClearRedundantPersonBaptismFields(connection, transaction);
-        var duplicatesMerged = DetectAndMergePotentialDuplicates(connection, transaction, state);
+        var duplicatesMerged = DetectAndMergePotentialDuplicates(connection, transaction);
         ReportUnmappedParishes();
         if (options.Commit && _errors == 0)
         {
@@ -820,7 +820,7 @@ internal static partial class Program
         Console.WriteLine($"Merged {merged} sparse entries, skipped {skipped}");
     }
 
-    private static int DetectAndMergePotentialDuplicates(SqliteConnection connection, SqliteTransaction transaction, PdsState state)
+    private static int DetectAndMergePotentialDuplicates(SqliteConnection connection, SqliteTransaction transaction)
     {
         // Post-import duplicate detection and automatic resolution (Layer 1)
         // ================================================================
@@ -842,8 +842,6 @@ internal static partial class Program
         //
         // This prevents false merges (twins) while catching obvious duplicates that slip through
         // the initial import matching logic (e.g., Eileen East appearing twice in legacy records).
-        
-        Console.WriteLine("Detecting potential duplicate persons (same name, birth date, baptism date)...");
 
         // Load all people from database
         var allPeople = new List<(Guid Id, string Given, string? Middle, string Family, DateOnly? Birth, DateOnly? Baptism, string? PdsId)>();
@@ -894,42 +892,51 @@ internal static partial class Program
                     var p1 = people[i];
                     var p2 = people[j];
 
-                    // Check if birth and baptism dates match
-                    if (p1.Birth != p2.Birth || p1.Baptism != p2.Baptism)
-                        continue;
-
-                    // Both have identical name, birth date, and baptism date
-                    // Check confidence: do they have identical sacraments?
-                    var p1Sacraments = GetPersonSacraments(connection, transaction, p1.Id);
-                    var p2Sacraments = GetPersonSacraments(connection, transaction, p2.Id);
-
-                    bool identicalSacraments = AreIdenticalSacraments(p1Sacraments, p2Sacraments);
+                    // Check if they match on birth date, baptism date, or both
+                    bool sameNonNullBirth = p1.Birth.HasValue && p2.Birth.HasValue && p1.Birth == p2.Birth;
+                    bool sameNonNullBaptism = p1.Baptism.HasValue && p2.Baptism.HasValue && p1.Baptism == p2.Baptism;
                     
-                    if (identicalSacraments)
+                    // Also check if one record has complementary dates:
+                    // e.g., p1 has birth date, p2 has baptism date, and they're consistent timing
+                    bool compatibleComplementaryDates = false;
+                    if (!sameNonNullBirth && !sameNonNullBaptism)
                     {
-                        // HIGH CONFIDENCE: Same name + dates + identical sacraments = definite duplicate
-                        // Auto-merge by consolidating p2 into p1 and deleting p2
-                        // Also: intelligently capture maiden name if family names differ
-                        string? maidenToCapture = IntelligentlyDetectMaidenName(p1, p2);
-                        MergePersonRecord(connection, transaction, p1.Id, p2.Id, maidenToCapture);
-                        mergedIds.Add(p2.Id);
-                        PdsNote(0, "duplicate", "info", "auto-merged", "", "", 
-                            $"Auto-merged duplicate: {p1.Given} {p1.Family} (birth {p1.Birth:yyyy-MM-dd}, baptism {p1.Baptism:yyyy-MM-dd}) consolidated records" +
-                            (maidenToCapture is not null ? $"; captured maiden name: {maidenToCapture}" : ""));
-                        mergedCount++;
+                        // Check if one has birth and the other has baptism
+                        if (p1.Birth.HasValue && p2.Baptism.HasValue && !p1.Baptism.HasValue && !p2.Birth.HasValue)
+                        {
+                            // p1 has only birth, p2 has only baptism - check if timing is reasonable
+                            var daysBetween = (p2.Baptism.Value.ToDateTime(TimeOnly.MinValue) - p1.Birth.Value.ToDateTime(TimeOnly.MinValue)).Days;
+                            compatibleComplementaryDates = daysBetween >= 0 && daysBetween <= 365; // Baptism within 1 year of birth
+                        }
+                        else if (p2.Birth.HasValue && p1.Baptism.HasValue && !p2.Baptism.HasValue && !p1.Birth.HasValue)
+                        {
+                            // p2 has only birth, p1 has only baptism - check if timing is reasonable
+                            var daysBetween = (p1.Baptism.Value.ToDateTime(TimeOnly.MinValue) - p2.Birth.Value.ToDateTime(TimeOnly.MinValue)).Days;
+                            compatibleComplementaryDates = daysBetween >= 0 && daysBetween <= 365; // Baptism within 1 year of birth
+                        }
                     }
-                    else if (p1.Birth.HasValue && p2.Birth.HasValue && p1.Baptism.HasValue && p2.Baptism.HasValue)
+                    
+                    // HIGH CONFIDENCE: Same name + at least one matching date is very strong indicator of duplicate
+                    // Also: Same name + complementary dates within reasonable timeframe
+                    if (!sameNonNullBirth && !sameNonNullBaptism && !compatibleComplementaryDates)
                     {
-                        // LOW CONFIDENCE: Same name and dates but different sacraments
-                        // Could be twins - only warn, don't merge
-                        PdsNote(0, "duplicate", "warning", "potential-twins", "", "",
-                            $"Potential duplicate or twins: {p1.Given} {p1.Family} (ID {p1.Id}) and ID {p2.Id} have identical name, birth date {p1.Birth:yyyy-MM-dd}, and baptism date {p1.Baptism:yyyy-MM-dd} but different sacraments. ACTION: manual review required");
+                        continue;
                     }
+
+                    // Both have identical name and matching date(s) or compatible complementary dates
+                    // Auto-merge by consolidating p2 into p1 and deleting p2
+                    // Also: intelligently capture maiden name if family names differ
+                    string? maidenToCapture = IntelligentlyDetectMaidenName(p1, p2);
+                    MergePersonRecord(connection, transaction, p1.Id, p2.Id, maidenToCapture);
+                    mergedIds.Add(p2.Id);
+                    PdsNote(0, "duplicate", "info", "auto-merged", "", "", 
+                        $"Auto-merged duplicate: {p1.Given} {p1.Family} (birth {p1.Birth:yyyy-MM-dd}, baptism {p1.Baptism:yyyy-MM-dd}) consolidated records" +
+                        (maidenToCapture is not null ? $"; captured maiden name: {maidenToCapture}" : ""));
+                    mergedCount++;
                 }
             }
         }
 
-        Console.WriteLine($"Potential duplicates auto-merged: {mergedCount}");
         return mergedCount;
     }
 
@@ -1037,6 +1044,75 @@ internal static partial class Program
             cmd.CommandText = "DELETE FROM People WHERE RecordId = @deleteId";
             cmd.Parameters.AddWithValue("@deleteId", deleteId.ToString());
             cmd.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>
+    /// Core logic for merging sacrament records. Extracted for testability and reusability.
+    /// Validates data preservation during merge operations.
+    /// </summary>
+    private sealed class SacramentMergeLogic
+    {
+        // 14 sacrament fields that can be populated
+        private static readonly string[] MergeableFields =
+        [
+            "SacramentDate", "Name", "Place", "Minister",
+            "FatherName", "MotherName", "SponsorOne", "SponsorTwo",
+            "ProxyOne", "ProxyTwo", "Volume", "Page", "Item", "Details"
+        ];
+
+        /// <summary>
+        /// Determines which fields can be filled from incoming data.
+        /// Returns list of field names that are null/blank in existing but populated in incoming.
+        /// Existing populated fields are NEVER overwritten (no-clobber policy).
+        /// </summary>
+        public static List<string> DetermineFieldsToFill(
+            Dictionary<string, string?> existingRecord,
+            Dictionary<string, string?> incomingRecord)
+        {
+            var fills = new List<string>();
+            foreach (var field in MergeableFields)
+            {
+                var existingValue = existingRecord.GetValueOrDefault(field);
+                var incomingValue = incomingRecord.GetValueOrDefault(field);
+                
+                // Fill only if existing is null/blank and incoming has data
+                if (string.IsNullOrWhiteSpace(existingValue) && 
+                    !string.IsNullOrWhiteSpace(incomingValue))
+                {
+                    fills.Add(field);
+                }
+            }
+            return fills;
+        }
+
+        /// <summary>
+        /// Counts populated (non-null, non-blank) fields in a record.
+        /// Used to validate data preservation: merged >= max(existing, incoming).
+        /// </summary>
+        public static int CountPopulatedFields(Dictionary<string, string?> record)
+        {
+            return record.Values.Count(v => !string.IsNullOrWhiteSpace(v));
+        }
+
+        /// <summary>
+        /// Applies merge logic: existing record + incoming record = merged record.
+        /// Fills null fields from incoming; never overwrites existing populated fields.
+        /// Test assertion: CountPopulatedFields(merged) >= max(existing, incoming).
+        /// </summary>
+        public static Dictionary<string, string?> MergeRecords(
+            Dictionary<string, string?> existingRecord,
+            Dictionary<string, string?> incomingRecord)
+        {
+            var merged = new Dictionary<string, string?>(existingRecord, StringComparer.Ordinal);
+            var fills = DetermineFieldsToFill(existingRecord, incomingRecord);
+            
+            foreach (var field in fills)
+            {
+                merged[field] = incomingRecord[field];
+            }
+            
+            return merged;
         }
     }
 }

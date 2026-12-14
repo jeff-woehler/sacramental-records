@@ -5,7 +5,7 @@
 .DESCRIPTION
     Runs unit tests with coverage reporting, supports filtering by project
 .PARAMETER Project
-    Filter tests to a specific project (e.g., 'App', 'Legacy', 'Infrastructure', 'All')
+    Filter tests to a specific project (e.g., 'App', 'Legacy', 'LegacyIntegration', 'Infrastructure', 'All')
 .PARAMETER Coverage
     Generate code coverage report (default: true)
 .PARAMETER Configuration
@@ -18,11 +18,12 @@
     .\run-tests.ps1
     .\run-tests.ps1 -Project App
     .\run-tests.ps1 -Project Legacy -Verbosity detailed
+    .\run-tests.ps1 -Project LegacyIntegration
     .\run-tests.ps1 -Configuration Release
 #>
 
 param(
-    [ValidateSet('All', 'App', 'Legacy', 'Infrastructure')]
+    [ValidateSet('All', 'App', 'Legacy', 'LegacyIntegration', 'Infrastructure')]
     [string]$Project = 'All',
     
     [bool]$Coverage = $true,
@@ -83,6 +84,7 @@ switch ($Project) {
         $projectsTested = @(
             'src\SacramentalRecords.App.Tests\SacramentalRecords.App.Tests.csproj',
             'src\LegacySacramentImport.Tests\LegacySacramentImport.Tests.csproj',
+            'src\LegacySacramentImport.IntegrationTests\LegacySacramentImport.IntegrationTests.csproj',
             'src\SacramentalRecords.Infrastructure.Tests\SacramentalRecords.Infrastructure.Tests.csproj'
         )
     }
@@ -93,6 +95,10 @@ switch ($Project) {
     'Legacy' {
         Write-Host "Running LegacySacramentImport tests..." -ForegroundColor Green
         $projectsTested = @('src\LegacySacramentImport.Tests\LegacySacramentImport.Tests.csproj')
+    }
+    'LegacyIntegration' {
+        Write-Host "Running LegacySacramentImport.IntegrationTests..." -ForegroundColor Green
+        $projectsTested = @('src\LegacySacramentImport.IntegrationTests\LegacySacramentImport.IntegrationTests.csproj')
     }
     'Infrastructure' {
         Write-Host "Running Infrastructure tests..." -ForegroundColor Green

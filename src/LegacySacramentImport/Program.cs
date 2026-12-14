@@ -1,9 +1,12 @@
+using System.Runtime.CompilerServices;
 using System.Globalization;
 using System.Security.Cryptography;
 
 using System.Text;
 using ClosedXML.Excel;
 using Microsoft.Data.Sqlite;
+
+[assembly: InternalsVisibleTo("LegacySacramentImport.Tests")]
 
 internal static partial class Program
 {
@@ -274,6 +277,7 @@ internal static partial class Program
             // The write path runs even for a dry run so that key collisions and constraint violations
             // surface before the production import; the transaction is simply rolled back afterwards.
             var cleared = ClearRedundantPersonBaptismFields(connection, transaction);
+            var duplicatesMerged = DetectAndMergePotentialDuplicates(connection, transaction);
             ReportUnmappedParishes();
             if (options.Commit && _errors == 0)
             {
@@ -289,6 +293,7 @@ internal static partial class Program
                 Entries {(options.Commit ? "written" : "planned")}: {sacraments}
                 Parish spellings canonicalized from: {(options.Lookup is null ? "(no lookup supplied)" : $"{ParishSpellings.Count} mappings, {UnmappedParishes.Count} spellings unmapped")}
                 Person-level baptism fields cleared (superseded by a baptism record): {cleared}
+                Potential duplicates auto-merged: {duplicatesMerged}
                 Warnings: {_warnings}
                 Errors: {_errors}
                 Report: {Path.GetFullPath(options.Report)}

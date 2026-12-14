@@ -1,4 +1,5 @@
 using SacramentalRecords.Domain;
+using SacramentalRecords.Infrastructure;
 using System.Globalization;
 using System.Text;
 
@@ -785,4 +786,6 @@ public class MaidenNameDetectionTests
         result.Should().Be("East", "real-world case: legacy 'East' should be identified as maiden name");
     }
 }
+
+/// <summary>Custom attribute to skip tests when sample-data/MemberRecords.srdb is not available.</summary>
 
