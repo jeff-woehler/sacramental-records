@@ -155,6 +155,10 @@ internal static partial class Program
 
         if (options.Commit && _errors == 0)
         {
+            // Global deduplication: remove any duplicate sacraments that were created
+            Console.WriteLine($"[Flocknote] Calling DeduplicateAllSacraments before commit...");
+            DeduplicateAllSacraments(connection, transaction);
+            
             WriteAuditEvent(connection, transaction, sacraments.Count, 0, mergedCount, 
                 $"Flocknote Exchange: {sacraments.Count} rows, {mergedCount} sacraments merged");
             transaction.Commit();
@@ -507,10 +511,17 @@ internal static partial class Program
     /// <summary>Attempts to merge Flocknote sacrament data into an existing record or create a new record.</summary>
     private static string OverlaySacrament(SqliteConnection connection, SqliteTransaction transaction, ExchangePerson person, FlocknoteSacrament sac)
     {
-        var sacDate = sac.Fields.GetValueOrDefault("SacramentDate");
         var sacPlace = Canonical(sac.Fields.GetValueOrDefault("Place"));
+        
+        // Parse and format the date to standard format (yyyy-MM-dd) for consistency
+        var sacDateRaw = sac.Fields.GetValueOrDefault("SacramentDate");
+        string? sacDate = null;
+        if (!string.IsNullOrEmpty(sacDateRaw) && TryParseDate(sacDateRaw, out var parsedDate))
+        {
+            sacDate = parsedDate.ToString("yyyy-MM-dd");
+        }
 
-        // Find existing sacrament of the same type
+        // Try to find existing sacrament of the same type and date
         using var findCmd = connection.CreateCommand();
         findCmd.Transaction = transaction;
         findCmd.CommandText = @"
@@ -518,16 +529,15 @@ internal static partial class Program
             WHERE PersonRecordId = @person
             AND SacramentType = @type
             AND SacramentDate = @date
-            AND (Place IS NULL OR LOWER(Place) = LOWER(@place))
             LIMIT 1";
+        
         findCmd.Parameters.AddWithValue("@person", person.Id.ToString());
         findCmd.Parameters.AddWithValue("@type", sac.SacramentType);
         findCmd.Parameters.AddWithValue("@date", sacDate ?? "");
-        findCmd.Parameters.AddWithValue("@place", sacPlace ?? "");
 
         var existingId = findCmd.ExecuteScalar() as string;
 
-        // If a duplicate exists with the same date and place, try to merge
+        // If a duplicate exists with the same date and type, try to merge
         if (existingId is not null)
         {
             return MergeIntoExistingSacrament(connection, transaction, existingId, sac);
@@ -546,7 +556,7 @@ internal static partial class Program
         Bind(insertCmd, "$id", sac_id);
         Bind(insertCmd, "$person", person.Id.ToString());
         Bind(insertCmd, "$type", sac.SacramentType);
-        Bind(insertCmd, "$date", sac.Fields.GetValueOrDefault("SacramentDate"));
+        Bind(insertCmd, "$date", sacDate);  // Use parsed/formatted date
         Bind(insertCmd, "$name", sac.Fields.GetValueOrDefault("Name"));
         Bind(insertCmd, "$place", sacPlace);
         Bind(insertCmd, "$minister", sac.Fields.GetValueOrDefault("Minister"));

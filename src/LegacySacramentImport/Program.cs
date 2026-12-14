@@ -281,6 +281,8 @@ internal static partial class Program
             ReportUnmappedParishes();
             if (options.Commit && _errors == 0)
             {
+                // Global deduplication: remove any duplicate sacraments that were created
+                DeduplicateAllSacraments(connection, transaction);
                 WriteAuditEvent(connection, transaction, rows.Count, created, sacraments);
                 transaction.Commit();
             }

@@ -170,6 +170,8 @@ internal static partial class Program
         ReportUnmappedParishes();
         if (options.Commit && _errors == 0)
         {
+            // Global deduplication: remove any duplicate sacraments that were created
+            DeduplicateAllSacraments(connection, transaction);
             WriteAuditEvent(connection, transaction, pdsPeople.Count, created, inserted,
                 $"PDS import: {pdsPeople.Count} rows, {pdsPeople.Count - created - skipped} people matched, {created} created, {inserted} entries added, {updated} entries filled");
             transaction.Commit();
@@ -664,6 +666,16 @@ internal static partial class Program
 
             var record = new DbSacrament { Id = DeterministicId($"pds|{x.PdsId}|{sacrament.Type}"), PersonId = person.Id, Type = sacrament.Type, DatePrecision = sacrament.DatePrecision };
             foreach (var column in SacramentColumns) record.Fields[column] = sacrament.Fields[column];
+            
+            // For baptism records, populate the Name field with person's given and middle names if empty
+            if (sacrament.Type == Baptism && string.IsNullOrWhiteSpace(record.Fields["Name"]))
+            {
+                var baptismalName = string.IsNullOrWhiteSpace(person.Middle)
+                    ? person.Given
+                    : $"{person.Given} {person.Middle}";
+                record.Fields["Name"] = baptismalName;
+            }
+            
             using var insert = connection.CreateCommand();
             insert.Transaction = transaction;
             insert.CommandText =
@@ -708,6 +720,17 @@ internal static partial class Program
                 PdsNote(x.Row, sacrament.Type, "warning", "pds-conflict", x.PdsId, column,
                     $"{person.Describe}: register has '{current}', PDS has '{incoming}'; register kept");
         }
+        
+        // For baptism records, populate the Name field with person's given and middle names if currently empty
+        if (sacrament.Type == Baptism && string.IsNullOrWhiteSpace(target.Fields["Name"]))
+        {
+            var baptismalName = string.IsNullOrWhiteSpace(person.Middle)
+                ? person.Given
+                : $"{person.Given} {person.Middle}";
+            target.Fields["Name"] = baptismalName;
+            if (!fills.Contains("Name")) fills.Add("Name");
+        }
+        
         if (fills.Count == 0) return "unchanged";
 
         using var update = connection.CreateCommand();
@@ -720,8 +743,9 @@ internal static partial class Program
         update.CommandText = $"UPDATE Sacraments SET {string.Join(",", updateClauses)} WHERE RecordId=$id";
         foreach (var column in fills)
         {
-            Bind(update, "$" + column, sacrament.Fields[column]);
-            target.Fields[column] = sacrament.Fields[column];
+            var valueToUse = sacrament.Fields[column] ?? target.Fields[column];
+            Bind(update, "$" + column, valueToUse);
+            target.Fields[column] = valueToUse;
         }
         if (shouldUpdatePrecision) Bind(update, "$precision", sacrament.DatePrecision ?? "day");
         Bind(update, "$updated", DateTimeOffset.UtcNow.ToString("O"));
@@ -729,6 +753,7 @@ internal static partial class Program
         update.ExecuteNonQuery();
         PdsNote(x.Row, sacrament.Type, "info", "fill-blanks", x.PdsId, string.Join("/", fills), $"filled from PDS on {person.Describe}");
         return "updated";
+
     }
 
     private static void PdsNote(int row, string type, string severity, string action, string pdsId, string field, string message)
@@ -1163,6 +1188,9 @@ internal static partial class Program
             cmd.ExecuteNonQuery();
         }
 
+        // After moving sacraments, deduplicate any that are identical (same type, date, place)
+        DeduplicateSacraments(connection, transaction, keepId);
+
         // Delete the other record
         using (var cmd = connection.CreateCommand())
         {
@@ -1181,6 +1209,215 @@ internal static partial class Program
         if (string.IsNullOrEmpty(left)) return right;
         if (string.IsNullOrEmpty(right)) return left;
         return left.Length >= right.Length ? left : right;
+    }
+
+    /// <summary>
+    /// Deduplicates sacrament records for a person by merging sacraments with the same type, date, and place.
+    /// When duplicates are found, the more complete record is kept and updated with data from the sparser record.
+    /// </summary>
+    private static void DeduplicateSacraments(SqliteConnection connection, SqliteTransaction transaction, Guid personId)
+    {
+        // Load all sacraments for this person
+        var sacramentsByKey = new Dictionary<string, List<(string Id, Dictionary<string, string?>)>>();
+        
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.Transaction = transaction;
+            cmd.CommandText = $@"
+                SELECT RecordId, SacramentType, {string.Join(",", SacramentColumns)}
+                FROM Sacraments
+                WHERE PersonRecordId = @person
+                ORDER BY SacramentType, SacramentDate";
+            cmd.Parameters.AddWithValue("@person", personId.ToString());
+            
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var id = reader.GetString(0);
+                var type = reader.GetString(1);
+                
+                // Load all sacrament fields
+                var fields = new Dictionary<string, string?>(StringComparer.Ordinal);
+                for (var i = 0; i < SacramentColumns.Length; i++)
+                {
+                    fields[SacramentColumns[i]] = reader.IsDBNull(i + 2) ? null : reader.GetString(i + 2);
+                }
+                
+                var date = fields["SacramentDate"];
+                var place = fields["Place"];
+                
+                // Create a key for grouping duplicates: type|date|normalized_place
+                var normalizedPlace = place is not null ? Normalize(place) : "";
+                var key = $"{type}|{date ?? "null"}|{normalizedPlace}";
+                
+                if (!sacramentsByKey.ContainsKey(key))
+                    sacramentsByKey[key] = [];
+                sacramentsByKey[key].Add((id, fields));
+            }
+        }
+
+        // Process each group - if there are duplicates, merge them
+        int merged = 0;
+        foreach (var (key, group) in sacramentsByKey)
+        {
+            if (group.Count <= 1) continue;
+
+            // Choose the most complete record as the base
+            var (baseId, baseFields) = group.OrderByDescending(g =>
+            {
+                // Count non-null fields as a measure of completeness
+                return g.Item2.Values.Count(v => v is not null);
+            }).First();
+
+            // Merge other records into the base record
+            foreach (var (otherIdToDelete, otherFields) in group.Skip(1))
+            {
+                // Fill any null fields in baseFields with data from otherFields
+                foreach (var field in SacramentColumns)
+                {
+                    if (baseFields[field] is null && otherFields[field] is not null)
+                    {
+                        baseFields[field] = otherFields[field];
+                    }
+                }
+
+                // Delete the duplicate record
+                using var delete = connection.CreateCommand();
+                delete.Transaction = transaction;
+                delete.CommandText = "DELETE FROM Sacraments WHERE RecordId = @id";
+                delete.Parameters.AddWithValue("@id", otherIdToDelete);
+                delete.ExecuteNonQuery();
+                merged++;
+            }
+
+            // Update the base record with merged data (if any fields were filled)
+            var fieldsToUpdate = new List<string>();
+            foreach (var field in SacramentColumns)
+            {
+                fieldsToUpdate.Add($"{field} = ${field}");
+            }
+            fieldsToUpdate.Add("UpdatedUtc = $updated");
+
+            using var update = connection.CreateCommand();
+            update.Transaction = transaction;
+            update.CommandText = $"UPDATE Sacraments SET {string.Join(",", fieldsToUpdate)} WHERE RecordId = $id";
+            update.Parameters.AddWithValue("$id", baseId);
+            foreach (var field in SacramentColumns)
+                update.Parameters.AddWithValue("$" + field, baseFields[field] ?? (object)DBNull.Value);
+            update.Parameters.AddWithValue("$updated", DateTimeOffset.UtcNow.ToString("O"));
+            update.ExecuteNonQuery();
+        }
+
+        if (merged > 0)
+        {
+            PdsNote(0, "duplicate", "info", "sacrament-dedup", "", "", $"Deduplicates: removed {merged} duplicate sacrament records for person {personId}");
+        }
+    }
+
+    /// <summary>
+    /// Global deduplication: removes duplicate sacraments across all people.
+    /// Groups sacraments by (PersonId, SacramentType, SacramentDate, NormalizedPlace) and merges duplicates.
+    /// Keeps the most complete record and deletes lesser duplicates.
+    /// </summary>
+    internal static void DeduplicateAllSacraments(SqliteConnection connection, SqliteTransaction transaction)
+    {
+        var deletedRecords = new List<string>();
+        
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.Transaction = transaction;
+            cmd.CommandText = $@"
+                SELECT 
+                    PersonRecordId, SacramentType, SacramentDate, Place,
+                    RecordId, {string.Join(",", SacramentColumns)}
+                FROM Sacraments
+                ORDER BY PersonRecordId, SacramentType, SacramentDate, Place";
+            
+            using var reader = cmd.ExecuteReader();
+            
+            // Group sacraments by person + type + date + place
+            var groups = new Dictionary<string, List<(string Id, Dictionary<string, string?>)>>();
+            
+            while (reader.Read())
+            {
+                var personId = reader.GetString(0);
+                var type = reader.GetString(1);
+                var date = reader.IsDBNull(2) ? null : reader.GetString(2);
+                var place = reader.IsDBNull(3) ? null : reader.GetString(3);
+                var recordId = reader.GetString(4);
+                
+                // Load all sacrament fields
+                var fields = new Dictionary<string, string?>(StringComparer.Ordinal);
+                for (var i = 0; i < SacramentColumns.Length; i++)
+                {
+                    fields[SacramentColumns[i]] = reader.IsDBNull(i + 5) ? null : reader.GetString(i + 5);
+                }
+                
+                // Create a key for grouping duplicates: personId|type|date|normalized_place
+                var normalizedPlace = place is not null ? Normalize(place) : "";
+                var key = $"{personId}|{type}|{date ?? "null"}|{normalizedPlace}";
+                
+                if (!groups.ContainsKey(key))
+                    groups[key] = [];
+                groups[key].Add((recordId, fields));
+            }
+            
+            // Process each group - if there are duplicates, merge them
+            foreach (var (key, group) in groups)
+            {
+                if (group.Count <= 1) continue;
+
+                // Choose the most complete record as the base
+                var (baseId, baseFields) = group.OrderByDescending(g =>
+                {
+                    // Count non-null fields as a measure of completeness
+                    return g.Item2.Values.Count(v => v is not null);
+                }).First();
+
+                // Merge other records into the base record
+                foreach (var (otherIdToDelete, otherFields) in group.Skip(1))
+                {
+                    // Fill any null fields in baseFields with data from otherFields
+                    foreach (var field in SacramentColumns)
+                    {
+                        if (baseFields[field] is null && otherFields[field] is not null)
+                        {
+                            baseFields[field] = otherFields[field];
+                        }
+                    }
+
+                    // Delete the duplicate record
+                    using var delete = connection.CreateCommand();
+                    delete.Transaction = transaction;
+                    delete.CommandText = "DELETE FROM Sacraments WHERE RecordId = @id";
+                    delete.Parameters.AddWithValue("@id", otherIdToDelete);
+                    delete.ExecuteNonQuery();
+                    deletedRecords.Add(otherIdToDelete);
+                }
+
+                // Update the base record with merged data
+                var fieldsToUpdate = new List<string>();
+                foreach (var field in SacramentColumns)
+                {
+                    fieldsToUpdate.Add($"{field} = ${field}");
+                }
+                fieldsToUpdate.Add("UpdatedUtc = $updated");
+
+                using var update = connection.CreateCommand();
+                update.Transaction = transaction;
+                update.CommandText = $"UPDATE Sacraments SET {string.Join(",", fieldsToUpdate)} WHERE RecordId = $id";
+                update.Parameters.AddWithValue("$id", baseId);
+                foreach (var field in SacramentColumns)
+                    update.Parameters.AddWithValue("$" + field, baseFields[field] ?? (object)DBNull.Value);
+                update.Parameters.AddWithValue("$updated", DateTimeOffset.UtcNow.ToString("O"));
+                update.ExecuteNonQuery();
+            }
+        }
+        
+        if (deletedRecords.Count > 0)
+        {
+            Console.WriteLine($"Deduplication: Removed {deletedRecords.Count} duplicate sacrament records");
+        }
     }
 
     /// <summary>

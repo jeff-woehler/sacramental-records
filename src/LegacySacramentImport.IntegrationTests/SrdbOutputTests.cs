@@ -102,4 +102,44 @@ public class SrdbOutputTests(SrdbSampleDataFixture data) : IClassFixture<SrdbSam
         eileen.Should().NotBeNull();
         eileen!.MiddleName.Should().Be("Mary");
     }
+
+    [SrdbSampleDataFact(DisplayName = "Eileen East has only one baptism record")]
+    public void EileenEast_HasOnlyOneBaptismRecord()
+    {
+        var eileen = data.People.SingleOrDefault(p => p.GivenName == "Eileen" && (p.FamilyName == "East" || p.FamilyName == "Hofer"));
+        eileen.Should().NotBeNull();
+
+        var baptisms = data.Sacraments(eileen!).Where(s => s.SacramentType == "baptism").ToList();
+        baptisms.Should().HaveCount(1, "Eileen East should have exactly one baptism record");
+    }
+
+    [SrdbSampleDataFact(DisplayName = "Eileen East has only one First Communion record")]
+    public void EileenEast_HasOnlyOneFirstCommunionRecord()
+    {
+        var eileen = data.People.SingleOrDefault(p => p.GivenName == "Eileen" && (p.FamilyName == "East" || p.FamilyName == "Hofer"));
+        eileen.Should().NotBeNull();
+
+        var firstCommunions = data.Sacraments(eileen!).Where(s => s.SacramentType == "first_communion").ToList();
+        firstCommunions.Should().HaveCount(1, "Eileen East should have exactly one First Communion record");
+    }
+
+    [SrdbSampleDataFact(DisplayName = "Eileen East has only one Confirmation record")]
+    public void EileenEast_HasOnlyOneConfirmationRecord()
+    {
+        var eileen = data.People.SingleOrDefault(p => p.GivenName == "Eileen" && (p.FamilyName == "East" || p.FamilyName == "Hofer"));
+        eileen.Should().NotBeNull();
+
+        var confirmations = data.Sacraments(eileen!).Where(s => s.SacramentType == "confirmation").ToList();
+        confirmations.Should().HaveCount(1, "Eileen East should have exactly one Confirmation record");
+    }
+
+    [SrdbSampleDataFact(DisplayName = "Eileen East has only two Marriage records")]
+    public void EileenEast_HasOnlyTwoMarriageRecords()
+    {
+        var eileen = data.People.SingleOrDefault(p => p.GivenName == "Eileen" && (p.FamilyName == "East" || p.FamilyName == "Hofer"));
+        eileen.Should().NotBeNull();
+
+        var marriages = data.Sacraments(eileen!).Where(s => s.SacramentType == "marriage").ToList();
+        marriages.Should().HaveCount(2, "Eileen East should have exactly two Marriage records");
+    }
 }

@@ -74,6 +74,18 @@ if (-not (Test-Path $importerPath)) {
     exit 1
 }
 
+# Delete import-audit.csv and MemberRecords.srdb at the start
+if (Test-Path $reportPath)
+{
+    Remove-Item $reportPath -Force
+}
+
+$srdbPath = Join-Path $sourceDir "MemberRecords.srdb"
+if (Test-Path $srdbPath)
+{
+    Remove-Item $srdbPath -Force
+}
+
 Write-Host "=============================================================================" -ForegroundColor Cyan
 Write-Host "Complete Sacramental Records Import Pipeline" -ForegroundColor Cyan
 Write-Host "=============================================================================" -ForegroundColor Cyan
