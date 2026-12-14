@@ -1,6 +1,6 @@
 {
-  "version": "1.3.8",
-  "package": "SacramentalRecords-1.3.8.zip",
-  "sha256": "182F7C62FE1EE3433CD7DCA78D628E87E3870584AB53DF4A7094CB46B980B9DE",
-  "notes": "- Enhanced search to allow full name\n- Release 1.3.7\n- fix: merge sacraments field by field without duplicates\n- Add Flocknote ID column and sortable column headers to main window\n- Merge pull request #1 from jeff-woehler/jeffw\n- build: integrate test infrastructure and documentation\n- fix: match each search word independently so First Last finds people with middle names\n- feat: enhance search to support multiple name combinations\n- Implement blank-field merging for Flocknote Sacrament Exchange\n- Fix: Pass lookup file to Flocknote Sacrament Exchange step\n- Improve sacrament merge for PDS\n- Fixing a bug in PDS import\n- Fixed a flag in the sacrament merge\n- Added ability for partial dates (year-only or year-month)\n- Added flocknote sacrament import"
+  "version": "1.3.10",
+  "package": "SacramentalRecords-1.3.10.zip",
+  "sha256": "4E87AB209C90BE2064783E0FE07AF31041595C28679F77AD79BFC3F044613440",
+  "notes": "- Refactor sacrament imports and update dependencies\n- Fix duplicate person record merge to preserve complete data\n- Add integration tests for Eileen East data validation\n- Add comprehensive unit tests for maiden name detection during duplicate merge\n- Enhance testing documentation and legacy import test infrastructure\n- Add Markdown test report with friendly test names"
 }
