@@ -33,7 +33,7 @@ internal static partial class Program
     {
         public required Guid Id { get; init; }
         public required string Given { get; init; }
-        public string? Middle { get; init; }
+        public string? Middle { get; set; }
         public required string Family { get; init; }
         public string? ChurchId { get; init; }
         public DateOnly? Birth { get; set; }
@@ -583,23 +583,54 @@ internal static partial class Program
         if (person.Deceased is not null && x.Deceased is not null && person.Deceased != x.Deceased)
             PdsNote(x.Row, "person", "warning", "pds-conflict", x.PdsId, "DeceasedDate", $"{person.Describe}: existing {person.Deceased:yyyy-MM-dd}, PDS {x.Deceased:yyyy-MM-dd}; existing kept");
 
+        // Intelligently detect maiden name: if family names differ, the legacy name is likely maiden
+        string? maidenToSet = x.Maiden;
+        if (!Normalize(person.Family).Equals(Normalize(x.Family), StringComparison.OrdinalIgnoreCase))
+        {
+            // Family names differ: person.Family is from legacy registry, x.Family is from PDS
+            // Legacy registry records maiden names; PDS records modern/married names
+            // So if they differ, person.Family is likely the maiden name
+            if (person.Maiden is null)
+            {
+                maidenToSet = person.Family;
+            }
+        }
+
+        // For MiddleName, prefer the longer/more complete value
+        // (e.g., "Mary" over "M.", since "M." is abbreviated and less complete)
+        string? middleToSet = x.Middle;
+        if (person.Middle is not null)
+        {
+            middleToSet = (x.Middle?.Length ?? 0) > (person.Middle.Length) ? x.Middle : person.Middle;
+        }
+
+        // DEBUG: Log what's being updated for Eileen
+        if (person.Given == "Eileen")
+        {
+            Console.WriteLine($"DEBUG: Updating Eileen: Old middle='{person.Middle}', PDS middle='{x.Middle}', Setting middle='{middleToSet}'");
+            Console.WriteLine($"DEBUG: Updating Eileen: Old family='{person.Family}', PDS family='{x.Family}', Setting maiden='{maidenToSet}'");
+            Console.WriteLine($"DEBUG: Updating Eileen: Old birth={person.Birth}, PDS birth={x.Birth}");
+        }
+
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText =
-            "UPDATE People SET PdsMemberId=$pds,Status=$status,BirthDate=COALESCE(BirthDate,$birth),MaidenName=COALESCE(MaidenName,$maiden)," +
+            "UPDATE People SET PdsMemberId=$pds,Status=$status,MiddleName=$middle,BirthDate=COALESCE(BirthDate,$birth),MaidenName=COALESCE(MaidenName,$maiden)," +
             "DeceasedDate=COALESCE(DeceasedDate,$deceased),UpdatedUtc=$updated WHERE RecordId=$id";
         Bind(command, "$id", person.Id.ToString());
         Bind(command, "$pds", x.PdsId);
         Bind(command, "$status", x.Status);
+        Bind(command, "$middle", middleToSet);
         Bind(command, "$birth", x.Birth?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-        Bind(command, "$maiden", x.Maiden);
+        Bind(command, "$maiden", maidenToSet);
         Bind(command, "$deceased", x.Deceased?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         Bind(command, "$updated", DateTimeOffset.UtcNow.ToString("O"));
         command.ExecuteNonQuery();
 
         person.Pds = x.PdsId;
+        person.Middle = middleToSet;
         person.Birth ??= x.Birth;
-        person.Maiden ??= x.Maiden;
+        person.Maiden ??= maidenToSet;
         person.Deceased ??= x.Deceased;
     }
 
@@ -924,13 +955,29 @@ internal static partial class Program
                     }
 
                     // Both have identical name and matching date(s) or compatible complementary dates
-                    // Auto-merge by consolidating p2 into p1 and deleting p2
+                    // Choose the record with MORE complete data as the base, then merge the other into it
+                    // Birth date is most important (unique per person), then baptism date, then middle name
+                    int p1DataCount = 0;
+                    if (p1.Birth.HasValue) p1DataCount += 100;  // Birth is high priority
+                    if (p1.Baptism.HasValue) p1DataCount += 10;
+                    if (!string.IsNullOrEmpty(p1.Middle)) p1DataCount += 1;
+                    
+                    int p2DataCount = 0;
+                    if (p2.Birth.HasValue) p2DataCount += 100;  // Birth is high priority
+                    if (p2.Baptism.HasValue) p2DataCount += 10;
+                    if (!string.IsNullOrEmpty(p2.Middle)) p2DataCount += 1;
+                    
+                    // Choose keepId as the more complete record
+                    var (keepId, deleteId, keepRecord, deleteRecord) = p1DataCount >= p2DataCount
+                        ? (p1.Id, p2.Id, p1, p2)
+                        : (p2.Id, p1.Id, p2, p1);
+
                     // Also: intelligently capture maiden name if family names differ
-                    string? maidenToCapture = IntelligentlyDetectMaidenName(p1, p2);
-                    MergePersonRecord(connection, transaction, p1.Id, p2.Id, maidenToCapture);
-                    mergedIds.Add(p2.Id);
+                    string? maidenToCapture = IntelligentlyDetectMaidenName(keepRecord, deleteRecord);
+                    MergePersonRecord(connection, transaction, keepId, deleteId, maidenToCapture);
+                    mergedIds.Add(deleteId);
                     PdsNote(0, "duplicate", "info", "auto-merged", "", "", 
-                        $"Auto-merged duplicate: {p1.Given} {p1.Family} (birth {p1.Birth:yyyy-MM-dd}, baptism {p1.Baptism:yyyy-MM-dd}) consolidated records" +
+                        $"Auto-merged duplicate: {keepRecord.Given} {keepRecord.Family} (birth {keepRecord.Birth:yyyy-MM-dd}, baptism {keepRecord.Baptism:yyyy-MM-dd}) consolidated records" +
                         (maidenToCapture is not null ? $"; captured maiden name: {maidenToCapture}" : ""));
                     mergedCount++;
                 }
@@ -1014,7 +1061,99 @@ internal static partial class Program
 
     private static void MergePersonRecord(SqliteConnection connection, SqliteTransaction transaction, Guid keepId, Guid deleteId, string? maidenName = null)
     {
-        // Move all sacraments from deleteId to keepId
+        // Merge data from two records: read both, merge intelligently, update KEPT record, delete OTHER record
+        // This preserves the keepId so that any existing Flocknote or other foreign key references remain valid
+        
+        // First, read data from KEPT record
+        string? given1 = null, middle1 = null, family1 = null;
+        DateOnly? birth1 = null, baptism1 = null;
+        string? maiden1 = null, status1 = null, pdsId1 = null;
+        
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.Transaction = transaction;
+            cmd.CommandText = "SELECT GivenName, MiddleName, FamilyName, BirthDate, BaptismDate, MaidenName, Status, PdsMemberId FROM People WHERE RecordId = @id";
+            cmd.Parameters.AddWithValue("@id", keepId.ToString());
+            using (var reader = cmd.ExecuteReader())
+            {
+                if (reader.Read())
+                {
+                    given1 = reader.GetString(0);
+                    middle1 = reader.IsDBNull(1) ? null : reader.GetString(1);
+                    family1 = reader.GetString(2);
+                    birth1 = reader.IsDBNull(3) ? null : DateOnly.Parse(reader.GetString(3));
+                    baptism1 = reader.IsDBNull(4) ? null : DateOnly.Parse(reader.GetString(4));
+                    maiden1 = reader.IsDBNull(5) ? null : reader.GetString(5);
+                    status1 = reader.IsDBNull(6) ? null : reader.GetString(6);
+                    pdsId1 = reader.IsDBNull(7) ? null : reader.GetString(7);
+                }
+            }
+        }
+
+        // Read data from DELETE record
+        string? given2 = null, middle2 = null, family2 = null;
+        DateOnly? birth2 = null, baptism2 = null;
+        string? maiden2 = null, status2 = null, pdsId2 = null;
+        
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.Transaction = transaction;
+            cmd.CommandText = "SELECT GivenName, MiddleName, FamilyName, BirthDate, BaptismDate, MaidenName, Status, PdsMemberId FROM People WHERE RecordId = @id";
+            cmd.Parameters.AddWithValue("@id", deleteId.ToString());
+            using (var reader = cmd.ExecuteReader())
+            {
+                if (reader.Read())
+                {
+                    given2 = reader.GetString(0);
+                    middle2 = reader.IsDBNull(1) ? null : reader.GetString(1);
+                    family2 = reader.GetString(2);
+                    birth2 = reader.IsDBNull(3) ? null : DateOnly.Parse(reader.GetString(3));
+                    baptism2 = reader.IsDBNull(4) ? null : DateOnly.Parse(reader.GetString(4));
+                    maiden2 = reader.IsDBNull(5) ? null : reader.GetString(5);
+                    status2 = reader.IsDBNull(6) ? null : reader.GetString(6);
+                    pdsId2 = reader.IsDBNull(7) ? null : reader.GetString(7);
+                }
+            }
+        }
+
+        // Merge the data: use most complete values
+        var mergedGiven = given1 ?? given2;
+        var mergedFamily = family1 ?? family2;
+        var mergedMiddle = ChooseBetterValue(middle1, middle2);
+        var mergedBirth = birth1 ?? birth2;
+        var mergedBaptism = baptism1 ?? baptism2;
+        var mergedMaiden = maidenName ?? maiden1 ?? maiden2;
+        var mergedStatus = status1 ?? status2 ?? "Active";
+        var mergedPdsId = pdsId1 ?? pdsId2;
+
+        PdsNote(0, "duplicate", "debug", "merge-data", "", "", 
+            $"Merge: keeping {keepId}, deleting {deleteId}: " +
+            $"record1(birth={birth1?.ToString("yyyy-MM-dd") ?? "null"}, middle={middle1 ?? "null"}) + record2(birth={birth2?.ToString("yyyy-MM-dd") ?? "null"}, middle={middle2 ?? "null"}) " +
+            $"= merged(birth={mergedBirth?.ToString("yyyy-MM-dd") ?? "null"}, middle={mergedMiddle ?? "null"}, maiden={mergedMaiden ?? "null"})");
+
+        // Update KEPT record with merged data
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.Transaction = transaction;
+            cmd.CommandText = @"UPDATE People 
+                               SET GivenName = @given, MiddleName = @middle, FamilyName = @family, 
+                                   BirthDate = @birth, BaptismDate = @baptism, MaidenName = @maiden, 
+                                   Status = @status, PdsMemberId = @pdsId, UpdatedUtc = @updated 
+                               WHERE RecordId = @id";
+            cmd.Parameters.AddWithValue("@id", keepId.ToString());
+            cmd.Parameters.AddWithValue("@given", mergedGiven);
+            cmd.Parameters.AddWithValue("@middle", mergedMiddle ?? (object)DBNull.Value);
+            cmd.Parameters.AddWithValue("@family", mergedFamily);
+            cmd.Parameters.AddWithValue("@birth", mergedBirth?.ToString("yyyy-MM-dd") ?? (object)DBNull.Value);
+            cmd.Parameters.AddWithValue("@baptism", mergedBaptism?.ToString("yyyy-MM-dd") ?? (object)DBNull.Value);
+            cmd.Parameters.AddWithValue("@maiden", mergedMaiden ?? (object)DBNull.Value);
+            cmd.Parameters.AddWithValue("@status", mergedStatus);
+            cmd.Parameters.AddWithValue("@pdsId", mergedPdsId ?? (object)DBNull.Value);
+            cmd.Parameters.AddWithValue("@updated", DateTimeOffset.UtcNow.ToString("O"));
+            cmd.ExecuteNonQuery();
+        }
+
+        // Move all sacraments from DELETE record to KEPT record
         using (var cmd = connection.CreateCommand())
         {
             cmd.Transaction = transaction;
@@ -1024,20 +1163,7 @@ internal static partial class Program
             cmd.ExecuteNonQuery();
         }
 
-        // If a maiden name should be captured, update it (if not already set)
-        if (!string.IsNullOrWhiteSpace(maidenName))
-        {
-            using (var cmd = connection.CreateCommand())
-            {
-                cmd.Transaction = transaction;
-                cmd.CommandText = "UPDATE People SET MaidenName = @maiden WHERE RecordId = @keepId AND MaidenName IS NULL";
-                cmd.Parameters.AddWithValue("@maiden", maidenName);
-                cmd.Parameters.AddWithValue("@keepId", keepId.ToString());
-                cmd.ExecuteNonQuery();
-            }
-        }
-
-        // Delete the duplicate person record
+        // Delete the other record
         using (var cmd = connection.CreateCommand())
         {
             cmd.Transaction = transaction;
@@ -1045,6 +1171,16 @@ internal static partial class Program
             cmd.Parameters.AddWithValue("@deleteId", deleteId.ToString());
             cmd.ExecuteNonQuery();
         }
+    }
+
+    /// <summary>
+    /// Choose the better value between two strings, preferring the longer/more complete one.
+    /// </summary>
+    private static string? ChooseBetterValue(string? left, string? right)
+    {
+        if (string.IsNullOrEmpty(left)) return right;
+        if (string.IsNullOrEmpty(right)) return left;
+        return left.Length >= right.Length ? left : right;
     }
 
     /// <summary>
