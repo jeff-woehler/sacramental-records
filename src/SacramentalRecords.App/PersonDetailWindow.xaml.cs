@@ -50,11 +50,29 @@ public partial class PersonDetailWindow : Window
             _baptism = records.FirstOrDefault(record =>
                 string.Equals(EntryTypeCatalog.Canonicalize(record.SacramentType), "baptism", StringComparison.OrdinalIgnoreCase));
             BaptismDateText.Text = (_baptism?.SacramentDate ?? person.BaptismDate)?.ToString("d", CultureInfo.CurrentCulture) ?? "—";
-            SacramentsGrid.ItemsSource = records
-                .OrderBy(record => EntryTypeCatalog.SortOrder(record.SacramentType))
-                .ThenByDescending(record => record.SacramentDate.HasValue)
-                .ThenByDescending(record => record.SacramentDate);
-                        StatusBarText.Text = StatusMessages.PersonRecordSummary(person.RecordId, records.Count);
+            
+            // Sort sacraments: dated records chronologically (oldest first), 
+            // then weave in undated records using standard sacrament type order
+            var datedRecords = records.Where(r => r.SacramentDate.HasValue)
+                .OrderBy(r => r.SacramentDate)
+                .ToList();
+            var undatedRecordsByType = records.Where(r => !r.SacramentDate.HasValue)
+                .GroupBy(r => EntryTypeCatalog.SortOrder(r.SacramentType))
+                .ToDictionary(g => g.Key, g => g.ToList());
+            
+            var sortedRecords = new List<SacramentRecord>();
+            foreach (var (typeValue, _) in EntryTypeCatalog.Types)
+            {
+                var sortOrder = EntryTypeCatalog.SortOrder(typeValue);
+                sortedRecords.AddRange(datedRecords.Where(r => EntryTypeCatalog.SortOrder(r.SacramentType) == sortOrder));
+                if (undatedRecordsByType.TryGetValue(sortOrder, out var undatedOfType))
+                {
+                    sortedRecords.AddRange(undatedOfType);
+                }
+            }
+            
+            SacramentsGrid.ItemsSource = sortedRecords;
+            StatusBarText.Text = StatusMessages.PersonRecordSummary(person.RecordId, records.Count);
             var linked = !string.IsNullOrWhiteSpace(person.FlocknoteId);
             FlocknoteCompareButton.IsEnabled = linked;
             FlocknoteCompareButton.ToolTip = linked

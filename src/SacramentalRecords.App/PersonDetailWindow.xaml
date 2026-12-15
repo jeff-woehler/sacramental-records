@@ -9,6 +9,8 @@
     <app:EntryTypeDisplayConverter x:Key="EntryTypeDisplayConverter" />
     <app:EntryNameLabelConverter x:Key="EntryNameLabelConverter" />
     <app:CompactSacramentDisplayConverter x:Key="CompactSacramentDisplayConverter" />
+    <app:CompactSacramentDisplayInverseConverter x:Key="CompactSacramentDisplayInverseConverter" />
+    <app:CompactSacramentMinHeightConverter x:Key="CompactSacramentMinHeightConverter" />
   </Window.Resources>
   <Grid Margin="32">
     <Grid.RowDefinitions>
@@ -68,20 +70,26 @@
         </ListBox.Template>
         <ListBox.ItemTemplate>
           <DataTemplate>
-            <Border Background="{StaticResource SurfaceMutedBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="10" MinHeight="118" Padding="12" Margin="0,0,0,8">
+            <Border Background="{StaticResource SurfaceMutedBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="10" MinHeight="{Binding Converter={StaticResource CompactSacramentMinHeightConverter}}" Padding="12" Margin="0,0,0,8">
               <Grid>
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                <DockPanel Grid.Row="0" Margin="0,0,0,8">
-                  <StackPanel Orientation="Horizontal" DockPanel.Dock="Left">
+                <Grid Grid.Row="0" Margin="0,0,0,8">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="1*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <StackPanel Orientation="Horizontal">
                     <TextBlock Text="{Binding SacramentType, Converter={StaticResource EntryTypeDisplayConverter}}" FontSize="18" FontWeight="Bold" Foreground="{StaticResource AccentBrush}"/>
                     <TextBlock Text="  ·  " FontSize="18" Foreground="{StaticResource MutedBrush}"/>
                     <TextBlock Text="{Binding SacramentDate, StringFormat={}{0:d}, TargetNullValue=—}" FontSize="18" FontWeight="SemiBold"/>
                   </StackPanel>
-                  <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                  <Grid Grid.Column="1" Margin="24,0,0,0" Visibility="{Binding Converter={StaticResource CompactSacramentDisplayInverseConverter}}">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="1*"/><ColumnDefinition Width="1*"/></Grid.ColumnDefinitions>
+                    <StackPanel Margin="0,0,12,0"><TextBlock Text="{Binding SacramentType, Converter={StaticResource EntryNameLabelConverter}}" Style="{StaticResource CardLabel}"/><TextBlock Text="{Binding Name, TargetNullValue=—}" TextWrapping="Wrap"/></StackPanel>
+                    <StackPanel Grid.Column="1"><TextBlock Text="Register Location" Style="{StaticResource CardLabel}"/><TextBlock TextWrapping="Wrap"><Run Text="{Binding Volume, TargetNullValue=—}"/><Run Text="-"/><Run Text="{Binding Page, TargetNullValue=—}"/><Run Text="-"/><Run Text="{Binding Item, TargetNullValue=—}"/></TextBlock></StackPanel>
+                  </Grid>
+                  <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right">
                     <Button Content="Edit" Padding="10,5" Click="EditSacrament_Click" ToolTip="Edit entry (Enter or double-click)"/><Button Content="Delete" Padding="10,5" Margin="6,0,0,0" Style="{StaticResource DangerButton}" Click="DeleteSacrament_Click" ToolTip="Delete entry (Delete)"/>
                   </StackPanel>
-                </DockPanel>
-                <Grid Grid.Row="1">
+                </Grid>
+                <Grid Grid.Row="1" Visibility="{Binding Converter={StaticResource CompactSacramentDisplayConverter}}">
                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                   <StackPanel Margin="0,0,12,0"><TextBlock Text="{Binding SacramentType, Converter={StaticResource EntryNameLabelConverter}}" Style="{StaticResource CardLabel}"/><TextBlock Text="{Binding Name, TargetNullValue=—}" TextWrapping="Wrap"/></StackPanel>
                   <StackPanel Grid.Column="1" Margin="0,0,12,0"><TextBlock Text="SPONSOR 1" Style="{StaticResource CardLabel}"/><TextBlock Text="{Binding SponsorOne, TargetNullValue=—}" TextWrapping="Wrap"/></StackPanel>
