@@ -1068,12 +1068,36 @@ internal static partial class Program
                     continue;
                 
                 // This is a name-change case: same person, different surnames (maiden vs married)
-                // Keep the record with PDS ID if available, as it's more authoritative
-                var (keepId, deleteId) = (p1.PdsId is not null && p2.PdsId is null)
-                    ? (p1.Id, p2.Id)
-                    : (p2.PdsId is not null && p1.PdsId is null)
-                        ? (p2.Id, p1.Id)
-                        : p1.Id.CompareTo(p2.Id) < 0 ? (p1.Id, p2.Id) : (p2.Id, p1.Id);
+                // Naming strategy priority: Flocknote (most recent) > PDS > Legacy
+                // Load Flocknote IDs to determine which record is more authoritative
+                string? p1FlocknoteId = null, p2FlocknoteId = null;
+                using (var cmd = connection.CreateCommand())
+                {
+                    cmd.Transaction = transaction;
+                    cmd.CommandText = "SELECT FlocknoteId FROM People WHERE RecordId = @id";
+                    cmd.Parameters.AddWithValue("@id", p1.Id.ToString());
+                    var result = cmd.ExecuteScalar();
+                    p1FlocknoteId = result != null && result != DBNull.Value ? (string)result : null;
+                }
+                using (var cmd = connection.CreateCommand())
+                {
+                    cmd.Transaction = transaction;
+                    cmd.CommandText = "SELECT FlocknoteId FROM People WHERE RecordId = @id";
+                    cmd.Parameters.AddWithValue("@id", p2.Id.ToString());
+                    var result = cmd.ExecuteScalar();
+                    p2FlocknoteId = result != null && result != DBNull.Value ? (string)result : null;
+                }
+                
+                // Determine which record to keep based on data source priority
+                var (keepId, deleteId) = 
+                    // Priority 1: Keep record with Flocknote ID (most recent)
+                    (p1FlocknoteId is not null && p2FlocknoteId is null) ? (p1.Id, p2.Id) :
+                    (p2FlocknoteId is not null && p1FlocknoteId is null) ? (p2.Id, p1.Id) :
+                    // Priority 2: Keep record with PDS ID (more authoritative than legacy)
+                    (p1.PdsId is not null && p2.PdsId is null) ? (p1.Id, p2.Id) :
+                    (p2.PdsId is not null && p1.PdsId is null) ? (p2.Id, p1.Id) :
+                    // Priority 3: Fallback to arbitrary (by ID order)
+                    p1.Id.CompareTo(p2.Id) < 0 ? (p1.Id, p2.Id) : (p2.Id, p1.Id);
                 
                 var keepRecord = unmergedPeople[keepId == p1.Id ? i : j];
                 var deleteRecord = unmergedPeople[keepId == p1.Id ? j : i];
