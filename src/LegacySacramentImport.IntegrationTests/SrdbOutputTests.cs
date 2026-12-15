@@ -73,12 +73,22 @@ public class SrdbOutputTests(SrdbSampleDataFixture data) : IClassFixture<SrdbSam
             "merged Eileen record should have either the legacy name (East) or PDS name (Hofer)");
     }
 
-    [SrdbSampleDataFact(DisplayName = "Eileen East has a maiden name populated")]
+    [SrdbSampleDataFact(DisplayName = "Eileen East has maiden name 'East'")]
     public void EileenEast_HasMaidenName()
     {
         var eileen = data.People.SingleOrDefault(p => p.GivenName == "Eileen" && (p.FamilyName == "East" || p.FamilyName == "Hofer"));
         eileen.Should().NotBeNull();
-        eileen!.MaidenName.Should().NotBeNullOrWhiteSpace();
+        eileen!.MaidenName.Should().Be("East", 
+            "Eileen's maiden name should be 'East' (her original family name before marriage to Hofer)");
+    }
+
+    [SrdbSampleDataFact(DisplayName = "Eileen's current last name is Hofer")]
+    public void EileenEast_CurrentLastNameIsHofer()
+    {
+        var eileen = data.People.SingleOrDefault(p => p.GivenName == "Eileen" && (p.FamilyName == "East" || p.FamilyName == "Hofer"));
+        eileen.Should().NotBeNull("Eileen should exist in the imported data");
+        eileen!.FamilyName.Should().Be("Hofer", 
+            "Eileen's current family name should be 'Hofer' (her most recent married name from last year)");
     }
 
     [SrdbSampleDataFact(DisplayName = "Eileen East has a birth date, baptism date, location")]
@@ -141,5 +151,16 @@ public class SrdbOutputTests(SrdbSampleDataFixture data) : IClassFixture<SrdbSam
 
         var marriages = data.Sacraments(eileen!).Where(s => s.SacramentType == "marriage").ToList();
         marriages.Should().HaveCount(2, "Eileen East should have exactly two Marriage records");
+    }
+
+    [SrdbSampleDataFact(DisplayName = "Eileen East has a baptismal name listed in her baptism sacrament")]
+    public void EileenEast_HasBaptismalNameInBaptism()
+    {
+        var eileen = data.People.SingleOrDefault(p => p.GivenName == "Eileen" && (p.FamilyName == "East" || p.FamilyName == "Hofer"));
+        eileen.Should().NotBeNull();
+
+        var baptism = data.Sacraments(eileen!).SingleOrDefault(s => s.SacramentType == "baptism");
+        baptism.Should().NotBeNull("Eileen East should have a baptism sacrament");
+        baptism!.Name.Should().NotBeNullOrWhiteSpace("Eileen East's baptism sacrament should have a baptismal name");
     }
 }

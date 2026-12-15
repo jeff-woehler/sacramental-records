@@ -34,7 +34,7 @@ internal static partial class Program
         public required Guid Id { get; init; }
         public required string Given { get; init; }
         public string? Middle { get; set; }
-        public required string Family { get; init; }
+        public required string Family { get; set; }
         public string? ChurchId { get; init; }
         public DateOnly? Birth { get; set; }
         public DateOnly? Baptism { get; set; }
@@ -585,13 +585,18 @@ internal static partial class Program
         if (person.Deceased is not null && x.Deceased is not null && person.Deceased != x.Deceased)
             PdsNote(x.Row, "person", "warning", "pds-conflict", x.PdsId, "DeceasedDate", $"{person.Describe}: existing {person.Deceased:yyyy-MM-dd}, PDS {x.Deceased:yyyy-MM-dd}; existing kept");
 
-        // Intelligently detect maiden name: if family names differ, the legacy name is likely maiden
+        // Intelligently adjust family name and maiden name: if family names differ, legacy name is likely maiden
+        // Naming strategy: Flocknote (most recent) > PDS > Legacy church database (oldest)
+        // PDS records modern/married names; legacy records may have maiden names from pre-marriage sacraments
+        string? familyToSet = person.Family;
         string? maidenToSet = x.Maiden;
+        
         if (!Normalize(person.Family).Equals(Normalize(x.Family), StringComparison.OrdinalIgnoreCase))
         {
             // Family names differ: person.Family is from legacy registry, x.Family is from PDS
-            // Legacy registry records maiden names; PDS records modern/married names
-            // So if they differ, person.Family is likely the maiden name
+            // PDS is more recent, so use PDS family name as current
+            // Legacy name becomes the maiden name (if not already set)
+            familyToSet = x.Family;
             if (person.Maiden is null)
             {
                 maidenToSet = person.Family;
@@ -610,19 +615,20 @@ internal static partial class Program
         if (person.Given == "Eileen")
         {
             Console.WriteLine($"DEBUG: Updating Eileen: Old middle='{person.Middle}', PDS middle='{x.Middle}', Setting middle='{middleToSet}'");
-            Console.WriteLine($"DEBUG: Updating Eileen: Old family='{person.Family}', PDS family='{x.Family}', Setting maiden='{maidenToSet}'");
+            Console.WriteLine($"DEBUG: Updating Eileen: Old family='{person.Family}', PDS family='{x.Family}', Setting family='{familyToSet}', maiden='{maidenToSet}'");
             Console.WriteLine($"DEBUG: Updating Eileen: Old birth={person.Birth}, PDS birth={x.Birth}");
         }
 
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText =
-            "UPDATE People SET PdsMemberId=$pds,Status=$status,MiddleName=$middle,BirthDate=COALESCE(BirthDate,$birth),MaidenName=COALESCE(MaidenName,$maiden)," +
+            "UPDATE People SET PdsMemberId=$pds,Status=$status,MiddleName=$middle,FamilyName=$family,BirthDate=COALESCE(BirthDate,$birth),MaidenName=COALESCE(MaidenName,$maiden)," +
             "DeceasedDate=COALESCE(DeceasedDate,$deceased),UpdatedUtc=$updated WHERE RecordId=$id";
         Bind(command, "$id", person.Id.ToString());
         Bind(command, "$pds", x.PdsId);
         Bind(command, "$status", x.Status);
         Bind(command, "$middle", middleToSet);
+        Bind(command, "$family", familyToSet);
         Bind(command, "$birth", x.Birth?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         Bind(command, "$maiden", maidenToSet);
         Bind(command, "$deceased", x.Deceased?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
@@ -630,6 +636,7 @@ internal static partial class Program
         command.ExecuteNonQuery();
 
         person.Pds = x.PdsId;
+        person.Family = familyToSet;
         person.Middle = middleToSet;
         person.Birth ??= x.Birth;
         person.Maiden ??= maidenToSet;
@@ -882,7 +889,7 @@ internal static partial class Program
         // ================================================================
         // This runs AFTER all PDS, legacy, and weddings imports are complete but BEFORE final commit.
         // It detects people records with:
-        // - Identical normalized names
+        // - Identical normalized names (including maiden names for name-change cases)
         // - Identical birth dates
         // - Identical baptism dates
         //
@@ -899,13 +906,13 @@ internal static partial class Program
         // This prevents false merges (twins) while catching obvious duplicates that slip through
         // the initial import matching logic (e.g., Eileen East appearing twice in legacy records).
 
-        // Load all people from database
-        var allPeople = new List<(Guid Id, string Given, string? Middle, string Family, DateOnly? Birth, DateOnly? Baptism, string? PdsId)>();
+        // Load all people from database (including maiden name for name-change cases)
+        var allPeople = new List<(Guid Id, string Given, string? Middle, string Family, string? Maiden, DateOnly? Birth, DateOnly? Baptism, string? PdsId)>();
         using (var cmd = connection.CreateCommand())
         {
             cmd.Transaction = transaction;
             cmd.CommandText = @"
-                SELECT RecordId, GivenName, MiddleName, FamilyName, BirthDate, BaptismDate, PdsMemberId
+                SELECT RecordId, GivenName, MiddleName, FamilyName, MaidenName, BirthDate, BaptismDate, PdsMemberId
                 FROM People
                 ORDER BY FamilyName, GivenName";
             using var reader = cmd.ExecuteReader();
@@ -916,9 +923,10 @@ internal static partial class Program
                     reader.GetString(1),
                     reader.IsDBNull(2) ? null : reader.GetString(2),
                     reader.GetString(3),
-                    reader.IsDBNull(4) ? null : DateOnly.Parse(reader.GetString(4)),
+                    reader.IsDBNull(4) ? null : reader.GetString(4),
                     reader.IsDBNull(5) ? null : DateOnly.Parse(reader.GetString(5)),
-                    reader.IsDBNull(6) ? null : reader.GetString(6)
+                    reader.IsDBNull(6) ? null : DateOnly.Parse(reader.GetString(6)),
+                    reader.IsDBNull(7) ? null : reader.GetString(7)
                 ));
             }
         }
@@ -998,7 +1006,7 @@ internal static partial class Program
                         : (p2.Id, p1.Id, p2, p1);
 
                     // Also: intelligently capture maiden name if family names differ
-                    string? maidenToCapture = IntelligentlyDetectMaidenName(keepRecord, deleteRecord);
+                    string? maidenToCapture = IntelligentlyDetectMaidenNameForDuplicateDetection(keepRecord, deleteRecord);
                     MergePersonRecord(connection, transaction, keepId, deleteId, maidenToCapture);
                     mergedIds.Add(deleteId);
                     PdsNote(0, "duplicate", "info", "auto-merged", "", "", 
@@ -1006,6 +1014,76 @@ internal static partial class Program
                         (maidenToCapture is not null ? $"; captured maiden name: {maidenToCapture}" : ""));
                     mergedCount++;
                 }
+            }
+        }
+
+        // Additional pass: Check for name-change cases where one person's maiden name matches another's family name
+        // This catches cases like "Eileen East" (legacy, no PDS) vs "Eileen Hofer" (with PDS, Maiden="East")
+        // After processing regular duplicates, check unmerged people for maiden/family name matches
+        var unmergedPeople = allPeople.Where(p => !mergedIds.Contains(p.Id)).ToList();
+        for (int i = 0; i < unmergedPeople.Count; i++)
+        {
+            if (mergedIds.Contains(unmergedPeople[i].Id)) continue;
+            var p1 = unmergedPeople[i];
+            
+            for (int j = i + 1; j < unmergedPeople.Count; j++)
+            {
+                if (mergedIds.Contains(unmergedPeople[j].Id)) continue;
+                var p2 = unmergedPeople[j];
+                
+                // Check if p1's given name matches p2's given name
+                if (!p1.Given.Equals(p2.Given, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                
+                // Check if one person's maiden name matches the other's family name
+                // This indicates they're the same person who changed surnames
+                bool case1 = p1.Maiden is not null && p1.Maiden.Equals(p2.Family, StringComparison.OrdinalIgnoreCase);
+                bool case2 = p2.Maiden is not null && p2.Maiden.Equals(p1.Family, StringComparison.OrdinalIgnoreCase);
+                
+                if (!case1 && !case2)
+                    continue;
+                
+                // Check if they match on birth date, baptism date, or both
+                bool sameNonNullBirth = p1.Birth.HasValue && p2.Birth.HasValue && p1.Birth == p2.Birth;
+                bool sameNonNullBaptism = p1.Baptism.HasValue && p2.Baptism.HasValue && p1.Baptism == p2.Baptism;
+                
+                // Also check for complementary dates (one has birth, other has baptism, timing makes sense)
+                bool compatibleComplementaryDates = false;
+                if (!sameNonNullBirth && !sameNonNullBaptism)
+                {
+                    if (p1.Birth.HasValue && p2.Baptism.HasValue && !p1.Baptism.HasValue && !p2.Birth.HasValue)
+                    {
+                        var daysBetween = (p2.Baptism.Value.ToDateTime(TimeOnly.MinValue) - p1.Birth.Value.ToDateTime(TimeOnly.MinValue)).Days;
+                        compatibleComplementaryDates = daysBetween >= 0 && daysBetween <= 365;
+                    }
+                    else if (p2.Birth.HasValue && p1.Baptism.HasValue && !p2.Baptism.HasValue && !p1.Birth.HasValue)
+                    {
+                        var daysBetween = (p1.Baptism.Value.ToDateTime(TimeOnly.MinValue) - p2.Birth.Value.ToDateTime(TimeOnly.MinValue)).Days;
+                        compatibleComplementaryDates = daysBetween >= 0 && daysBetween <= 365;
+                    }
+                }
+                
+                // For name-change cases, we need at least one matching date or compatible complementary dates
+                if (!sameNonNullBirth && !sameNonNullBaptism && !compatibleComplementaryDates)
+                    continue;
+                
+                // This is a name-change case: same person, different surnames (maiden vs married)
+                // Keep the record with PDS ID if available, as it's more authoritative
+                var (keepId, deleteId) = (p1.PdsId is not null && p2.PdsId is null)
+                    ? (p1.Id, p2.Id)
+                    : (p2.PdsId is not null && p1.PdsId is null)
+                        ? (p2.Id, p1.Id)
+                        : p1.Id.CompareTo(p2.Id) < 0 ? (p1.Id, p2.Id) : (p2.Id, p1.Id);
+                
+                var keepRecord = unmergedPeople[keepId == p1.Id ? i : j];
+                var deleteRecord = unmergedPeople[keepId == p1.Id ? j : i];
+                
+                // The maiden name is already set correctly, just merge the records
+                MergePersonRecord(connection, transaction, keepId, deleteId, maidenName: null);
+                mergedIds.Add(deleteId);
+                PdsNote(0, "duplicate", "info", "auto-merged", "", "", 
+                    $"Auto-merged name-change case: {keepRecord.Given} {keepRecord.Family} (maiden {keepRecord.Maiden}) consolidated records (birth {keepRecord.Birth:yyyy-MM-dd}, baptism {keepRecord.Baptism:yyyy-MM-dd})");
+                mergedCount++;
             }
         }
 
@@ -1049,9 +1127,9 @@ internal static partial class Program
         return true;
     }
 
-    private static string? IntelligentlyDetectMaidenName(
-        (Guid Id, string Given, string? Middle, string Family, DateOnly? Birth, DateOnly? Baptism, string? PdsId) p1,
-        (Guid Id, string Given, string? Middle, string Family, DateOnly? Birth, DateOnly? Baptism, string? PdsId) p2)
+    private static string? IntelligentlyDetectMaidenNameForDuplicateDetection(
+        (Guid Id, string Given, string? Middle, string Family, string? Maiden, DateOnly? Birth, DateOnly? Baptism, string? PdsId) p1,
+        (Guid Id, string Given, string? Middle, string Family, string? Maiden, DateOnly? Birth, DateOnly? Baptism, string? PdsId) p2)
     {
         // When merging two records with identical names, birth dates, and baptism dates,
         // but different family names, intelligently determine if one is a maiden name.

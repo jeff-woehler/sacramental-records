@@ -1,0 +1,51 @@
+{
+	"version": 1,
+	"initialization": "module",
+	"canvases": [{
+		"id": "fix-srdb-tests",
+		"displayName": "Fix SRDB Tests",
+		"description": "Diagnose and fix failing SRDB unit tests by analyzing source data and import logic.",
+		"actions": [
+			{
+				"name": "analyze_test",
+				"description": "Analyze a failing test and suggest fixes.",
+				"inputSchema": {
+					"type": "object",
+					"properties": {
+						"csprojPath": {
+							"type": "string",
+							"description": "Path to the .csproj file for the application"
+						},
+						"testName": {
+							"type": "string",
+							"description": "Name of the failing test"
+						},
+						"testOutput": {
+							"type": "string",
+							"description": "Full output or error message from the test"
+						}
+					},
+					"required": ["csprojPath", "testName"]
+				}
+			},
+			{
+				"name": "run_fix",
+				"description": "Run the fix and verify tests pass.",
+				"inputSchema": {
+					"type": "object",
+					"properties": {
+						"csprojPath": {
+							"type": "string",
+							"description": "Path to the .csproj file for the application"
+						},
+						"fixSummary": {
+							"type": "string",
+							"description": "Summary of changes to make"
+						}
+					},
+					"required": ["csprojPath", "fixSummary"]
+				}
+			}
+		]
+	}]
+}
