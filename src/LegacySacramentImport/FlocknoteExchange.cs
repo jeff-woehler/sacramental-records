@@ -230,6 +230,11 @@ internal static partial class Program
                 continue;
             }
 
+            // Normalize Flocknote ID: add "F-" prefix if missing
+            // This handles format differences in Flocknote exports (some include prefix, some don't)
+            if (!flocknoteId.StartsWith("F-", StringComparison.OrdinalIgnoreCase))
+                flocknoteId = $"F-{flocknoteId}";
+
             // Extract baptism sacrament if date exists
             if (GetCellText(row, headers, "Baptism Date") is { Length: > 0 } baptismDate)
             {
